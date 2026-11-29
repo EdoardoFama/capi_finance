@@ -32,6 +32,7 @@ export default function CreditCard() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [installmentFilter, setInstallmentFilter] = useState<'all' | 'single' | 'installment'>('all');
+  const [sortOrder, setSortOrder] = useState<'recent' | 'date_desc' | 'date_asc' | 'amount_desc'>('recent');
   const [search, setSearch] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [paying, setPaying] = useState<boolean>(false);
@@ -247,12 +248,54 @@ export default function CreditCard() {
   }, [invoice, selectedCategory, expensesCollapse]);
 
   const grouped = useMemo(() => {
+    // 1. Ordena os itens individualmente pelo critério selecionado
+    const sortedFiltered = [...filtered].sort((a, b) => {
+      if (sortOrder === 'amount_desc') {
+        return b.amount_cents - a.amount_cents;
+      }
+      if (sortOrder === 'date_asc') {
+        return a.spent_on.localeCompare(b.spent_on) || a.id - b.id;
+      }
+      if (sortOrder === 'date_desc') {
+        return b.spent_on.localeCompare(a.spent_on) || b.id - a.id;
+      }
+      // 'recent' (padrão): Compra mais recente primeiro (por data da compra real / created_at / id)
+      const dateA = a.created_at || a.spent_on;
+      const dateB = b.created_at || b.spent_on;
+      return dateB.localeCompare(dateA) || b.id - a.id;
+    });
+
     const map = new Map<string, Expense[]>();
-    for (const e of filtered) {
+    for (const e of sortedFiltered) {
       map.set(e.spent_on, [...(map.get(e.spent_on) ?? []), e]);
     }
-    return [...map.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-  }, [filtered]);
+
+    // 2. Ordena os grupos de dias
+    return [...map.entries()].sort((a, b) => {
+      if (sortOrder === 'date_asc') {
+        return a[0].localeCompare(b[0]);
+      }
+      if (sortOrder === 'amount_desc') {
+        const totalA = a[1].reduce((s, x) => s + x.amount_cents, 0);
+        const totalB = b[1].reduce((s, x) => s + x.amount_cents, 0);
+        return totalB - totalA;
+      }
+      if (sortOrder === 'recent') {
+        const getScore = (list: Expense[]) => {
+          let maxScore = -Infinity;
+          for (const x of list) {
+            const time = x.created_at ? new Date(x.created_at).getTime() : 0;
+            const fallback = new Date(x.spent_on).getTime() || 0;
+            const score = (time || fallback) * 1000 + (x.id % 1000);
+            if (score > maxScore) maxScore = score;
+          }
+          return maxScore;
+        };
+        return getScore(b[1]) - getScore(a[1]);
+      }
+      return b[0].localeCompare(a[0]);
+    });
+  }, [filtered, sortOrder]);
 
   const currentNubankBalance = invoice?.nubank_balance_cents ?? 0;
   const invoiceTotal = invoice?.total_cents ?? 0;
@@ -925,7 +968,7 @@ export default function CreditCard() {
             </div>
 
             {expensesCollapse.isOpen && (
-              <div className={isSimple ? 'grid grid-cols-1 gap-2.5' : 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'}>
+              <div className={isSimple ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : 'grid grid-cols-1 sm:grid-cols-3 gap-2.5'}>
                 {/* Busca por texto */}
                 <div className="relative">
                   <IconSearch className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
@@ -962,6 +1005,19 @@ export default function CreditCard() {
                     searchPlaceholder="Pesquisar categoria..."
                   />
                 )}
+
+                {/* Ordenação */}
+                <CustomSelect
+                  value={sortOrder}
+                  onChange={(val) => setSortOrder(val as any)}
+                  options={[
+                    { value: 'recent', label: 'Compra mais recente primeiro' },
+                    { value: 'date_desc', label: 'Data na fatura (31 → 1)' },
+                    { value: 'date_asc', label: 'Data na fatura (1 → 31)' },
+                    { value: 'amount_desc', label: 'Maior valor primeiro' },
+                  ]}
+                  placeholder="Ordenar por..."
+                />
               </div>
             )}
           </Card>

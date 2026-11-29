@@ -714,7 +714,7 @@ export default function Home() {
                           <p className="text-xs text-zinc-400">
                             {hasBudget
                               ? left >= 0
-                                ? `Ainda pode gastar ${formatBRL(left)}`
+                                ? `Falta gastar ${formatBRL(left)}`
                                 : `Passou ${formatBRL(-left)} do limite`
                               : `${c.count} ${c.count === 1 ? 'gasto anotado' : 'gastos anotados'}`}
                           </p>
@@ -894,7 +894,10 @@ export default function Home() {
                     />
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
                       <span>
-                        Fixos consumidos: <strong className="text-zinc-200">{formatBRL(data.fixed_spent_cents)}</strong> de {formatBRL(data.fixed_budget_cents)}
+                        Fixos consumidos: <strong className="text-zinc-200">{formatBRL(data.fixed_spent_cents)}</strong> de {formatBRL(data.fixed_budget_cents)}{' '}
+                        <span className="text-xs font-semibold text-emerald-400">
+                          (Falta: {formatBRL(Math.max(0, data.fixed_budget_cents - data.fixed_spent_cents))})
+                        </span>
                       </span>
                       <span>
                         Variáveis (Por Fora): <strong className="text-purple-300">{formatBRL(data.variable_spent_cents)}</strong>
@@ -1375,6 +1378,26 @@ export default function Home() {
                   <span className="rounded-full bg-blue-500/15 px-2.5 py-0.5 text-[10px] font-bold text-blue-300 border border-blue-500/25">
                     {formatBRL(data.fixed_spent_cents)} / {formatBRL(data.fixed_budget_cents)}
                   </span>
+                  {(() => {
+                    const fixedDiff = data.fixed_budget_cents - data.fixed_spent_cents;
+                    return (
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold border ${
+                          fixedDiff > 0
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : fixedDiff === 0
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                        }`}
+                      >
+                        {fixedDiff > 0
+                          ? `Falta ${formatBRL(fixedDiff)}`
+                          : fixedDiff === 0
+                          ? 'Meta atingida'
+                          : `Excedeu ${formatBRL(-fixedDiff)}`}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <p className="text-xs text-zinc-500 mt-0.5 pl-9">
                   Despesas planejadas com meta ou teto mensal. Clique na categoria para ver o extrato filtrado.
@@ -1567,7 +1590,7 @@ export default function Home() {
                                   ? `Excedeu ${formatBRL(-left)}`
                                   : left === 0
                                   ? 'Meta atingida ✓'
-                                  : `Resta ${formatBRL(left)}`}
+                                  : `Falta ${formatBRL(left)}`}
                               </span>
                             </div>
                           </div>

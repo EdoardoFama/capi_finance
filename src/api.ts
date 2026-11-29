@@ -66,7 +66,13 @@ export type AdminSecuritySummary = {
   logs: SecurityAuditLog[];
 };
 
-export type Income = { id: number; name: string; amount_cents: number; sort_order: number };
+export type Income = {
+  id: number;
+  name: string;
+  amount_cents: number;
+  sort_order: number;
+  current_month_amount_cents?: number | null;
+};
 export type Category = {
   id: number;
   name: string;
@@ -75,6 +81,7 @@ export type Category = {
   sort_order: number;
   is_fixed?: number;
   icon?: string;
+  current_month_budget_cents?: number | null;
 };
 
 /** Resolve automaticamente o ícone ideal para cada categoria caso não haja um personalizado (Item 28) */
@@ -379,6 +386,18 @@ export const updateSavingsGoal = (
 
 export const deleteSavingsGoal = (id: number) =>
   api<{ ok: boolean }>(`/savings-goals/${id}`, { method: 'DELETE' });
+
+export const replicateBudget = (fromMonth: string, countMonths = 1) =>
+  api<{ ok: boolean; replicated_months: string[] }>('/budget/replicate', {
+    method: 'POST',
+    body: { from_month: fromMonth, months_count: countMonths },
+  });
+
+export const copyPreviousBudget = (targetMonth: string) =>
+  api<{ ok: boolean; target_month: string; from_month: string }>('/budget/copy-previous', {
+    method: 'POST',
+    body: { target_month: targetMonth },
+  });
 
 export const batchUpdateCategory = (ids: number[], category_id: number) =>
   api<{ ok: boolean; updated_count: number }>('/expenses/batch-category', {

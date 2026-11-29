@@ -1,20 +1,22 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   api,
+  copyPreviousBudget,
   createSavingsGoal,
   deleteSavingsGoal,
   getCategoryIcon,
   getSavingsGoals,
   playSuccessSound,
   reorderCategories,
+  replicateBudget,
   updateSavingsGoal,
   type Category,
   type Income,
   type SavingsGoal,
 } from '../api';
-import { useToast, useConfirm, useViewMode } from '../context';
-import { centsToInput, formatBRL, formatCurrencyInput, parseBRL } from '../format';
-import { Card, CollapseButton, IconPlus, IconTrash, Input, PageTitle, ProgressBar, Spinner, useCollapsible } from '../components/ui';
+import { useToast, useConfirm, useViewMode, useMonth } from '../context';
+import { centsToInput, formatBRL, formatCurrencyInput, monthLabel, parseBRL } from '../format';
+import { Card, CollapseButton, IconPlus, IconTrash, Input, MonthPicker, PageTitle, ProgressBar, Spinner, useCollapsible } from '../components/ui';
 import DistributionChart from '../components/DistributionChart';
 
 /* =========================================================
@@ -66,6 +68,11 @@ function IncomeRow({
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
           className="font-semibold"
         />
+        {item.current_month_amount_cents !== null && item.current_month_amount_cents !== undefined && (
+          <span className="inline-block mt-0.5 text-[10px] font-bold text-emerald-400">
+            ✓ Valor deste mês
+          </span>
+        )}
       </div>
 
       <div className="w-36 sm:w-44 shrink-0 flex items-center rounded-xl border border-white/[0.08] bg-zinc-900/90 px-3 py-2 focus-within:border-emerald-500/60 focus-within:ring-2 focus-within:ring-emerald-500/20">
@@ -274,6 +281,24 @@ function CategoryRow({
             onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
             className="w-full rounded-lg bg-zinc-900/50 px-3 py-1.5 text-xs text-zinc-300 placeholder:text-zinc-600 outline-none border border-transparent focus:border-white/15 focus:bg-zinc-900"
           />
+          {isFixed === 1 && (
+            <span
+              className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold tabular-nums ${
+                item.current_month_budget_cents !== null && item.current_month_budget_cents !== undefined
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-white/[0.06] bg-zinc-900 text-zinc-500'
+              }`}
+              title={
+                item.current_month_budget_cents !== null && item.current_month_budget_cents !== undefined
+                  ? 'Meta personalizada definida especificamente para este mês'
+                  : 'Valor herdado da base vigente (edite o valor acima para personalizar este mês)'
+              }
+            >
+              {item.current_month_budget_cents !== null && item.current_month_budget_cents !== undefined
+                ? 'Meta do mês'
+                : 'Base vigente'}
+            </span>
+          )}
           {isFixed === 1 && incomeShare && (
             <span className="shrink-0 rounded-md bg-zinc-900 border border-white/[0.06] px-2 py-0.5 text-[10px] font-bold text-zinc-400 tabular-nums">
               {incomeShare}% da renda
@@ -482,6 +507,7 @@ function AddCategoryRow({
    TELA PRINCIPAL: ORÇAMENTO PESSOAL
    ========================================================= */
 export default function Budget() {
+  const { month } = useMonth();
   const { isSimple } = useViewMode();
   const toast = useToast();
   const confirm = useConfirm();
@@ -489,6 +515,9 @@ export default function Budget() {
   const [cats, setCats] = useState<Category[] | null>(null);
   const [goals, setGoals] = useState<SavingsGoal[]>([]);
   const [catFilter, setCatFilter] = useState<'all' | 'fixed' | 'variable'>('all');
+  const [replicating, setReplicating] = useState(false);
+  const [showReplicateModal, setShowReplicateModal] = useState(false);
+  const [replicateMonthsCount, setReplicateMonthsCount] = useState(1);
 
   // Estados para criar Cofre / Meta de Reserva (Item 23)
   const [goalName, setGoalName] = useState('');
@@ -509,15 +538,58 @@ export default function Budget() {
     }));
   }, [cats]);
 
+  const load = useCallback(async () => {
+    try {
+      const [i, c, g] = await Promise.all([
+        api<Income[]>(`/incomes?month=${month}`),
+        api<Category[]>(`/categories?month=${month}`),
+        getSavingsGoals(),
+      ]);
+      setIncomes(i);
+      setCats(c);
+      setGoals(g);
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    }
+  }, [month, toast]);
+
   useEffect(() => {
-    Promise.all([api<Income[]>('/incomes'), api<Category[]>('/categories'), getSavingsGoals()])
-      .then(([i, c, g]) => {
-        setIncomes(i);
-        setCats(c);
-        setGoals(g);
-      })
-      .catch((e) => toast(e.message, 'error'));
-  }, [toast]);
+    load();
+  }, [load]);
+
+  async function handleCopyPrevious() {
+    const ok = await confirm({
+      title: 'Copiar do Mês Anterior?',
+      message: `Deseja puxar todas as metas e rendas vigentes do mês anterior para ${monthLabel(month)}?`,
+      confirmText: 'Copiar Metas',
+      cancelText: 'Cancelar',
+    });
+    if (!ok) return;
+
+    try {
+      setReplicating(true);
+      await copyPreviousBudget(month);
+      toast(`Metas copiadas para ${monthLabel(month)} com sucesso! 📋`);
+      await load();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setReplicating(false);
+    }
+  }
+
+  async function handleReplicateSubmit() {
+    try {
+      setReplicating(true);
+      const res = await replicateBudget(month, replicateMonthsCount);
+      toast(`Orçamento de ${monthLabel(month)} replicado com sucesso para ${res.replicated_months.length} mês(es) à frente! 🚀`);
+      setShowReplicateModal(false);
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setReplicating(false);
+    }
+  }
 
   // Item 27: Reordenar categorias
   async function handleMoveCategory(catId: number, dir: -1 | 1) {
@@ -600,10 +672,43 @@ export default function Budget() {
 
   return (
     <div className="space-y-5">
-      <PageTitle
-        title="Planejamento & Orçamento"
-        subtitle="Configure suas fontes de renda, metas fixas mensais e categorias variáveis"
-      />
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <PageTitle
+          title="Planejamento & Orçamento"
+          subtitle={`Configure suas metas e fontes de renda por mês • ${monthLabel(month)}`}
+        />
+      </div>
+
+      {/* Barra de Seleção de Mês e Replicação */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-zinc-950/70 p-3 sm:p-4 shadow-lg">
+        <div className="flex items-center gap-3">
+          <MonthPicker />
+          <span className="hidden md:inline-block text-xs font-semibold text-zinc-400">
+            Ajuste suas metas e rendas mês a mês
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleCopyPrevious}
+            disabled={replicating}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-zinc-900 px-3 py-2 text-xs font-bold text-zinc-200 hover:bg-zinc-800 transition disabled:opacity-50"
+            title="Copiar metas e valores do mês anterior para este mês"
+          >
+            <span>📋 Copiar do Mês Anterior</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowReplicateModal(true)}
+            disabled={replicating}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition disabled:opacity-50"
+            title="Replicar metas e ganhos deste mês para meses futuros"
+          >
+            <span>🚀 Replicar para Próximos Meses</span>
+          </button>
+        </div>
+      </div>
 
       {/* Cards Executivos de Resumo */}
       <div className="space-y-2">
@@ -729,7 +834,7 @@ export default function Budget() {
                   item={it}
                   onSave={async (id, patch) => {
                     const upd = await run(
-                      () => api<Income>(`/incomes/${id}`, { method: 'PUT', body: patch }),
+                      () => api<Income>(`/incomes/${id}`, { method: 'PUT', body: { ...patch, month } }),
                       'Ganho atualizado',
                     );
                     setIncomes((l) => l!.map((x) => (x.id === id ? upd : x)));
@@ -752,7 +857,7 @@ export default function Budget() {
             <AddIncomeRow
               onAdd={async (name, amountCents) => {
                 const created = await run(
-                  () => api<Income>('/incomes', { method: 'POST', body: { name, amount_cents: amountCents } }),
+                  () => api<Income>('/incomes', { method: 'POST', body: { name, amount_cents: amountCents, month } }),
                   'Ganho adicionado',
                 );
                 setIncomes((l) => [...l!, created]);
@@ -837,7 +942,7 @@ export default function Budget() {
                       ? `Categoria alterada para ${patch.is_fixed === 1 ? 'Fixa' : 'Variável (Por Fora)'}`
                       : 'Categoria salva';
                     const upd = await run(
-                      () => api<Category>(`/categories/${id}`, { method: 'PUT', body: patch }),
+                      () => api<Category>(`/categories/${id}`, { method: 'PUT', body: { ...patch, month } }),
                       message,
                     );
                     setCats((l) => l!.map((x) => (x.id === id ? upd : x)));
@@ -864,7 +969,7 @@ export default function Budget() {
                   () =>
                     api<Category>('/categories', {
                       method: 'POST',
-                      body: { name, budget_cents: budgetCents, note, is_fixed: isFixed },
+                      body: { name, budget_cents: budgetCents, note, is_fixed: isFixed, month },
                     }),
                   'Categoria adicionada',
                 );
@@ -1034,6 +1139,72 @@ export default function Budget() {
           </div>
         )}
       </Card>
+      )}
+      {/* Modal para Replicar Orçamento */}
+      {showReplicateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="w-full max-w-md rounded-3xl border border-emerald-500/30 bg-zinc-950 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                <span>🚀 Replicar Orçamento</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowReplicateModal(false)}
+                className="text-zinc-500 hover:text-zinc-300"
+              >
+                ✕
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Deseja replicar todas as metas de categorias e fontes de renda de <strong className="text-white">{monthLabel(month)}</strong> para os meses seguintes? Isso permite projetar o seu planejamento futuro.
+            </p>
+
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-zinc-300">Quantidade de meses à frente:</label>
+              <div className="grid grid-cols-4 gap-2">
+                {[
+                  { count: 1, label: '+1 mês' },
+                  { count: 3, label: '+3 meses' },
+                  { count: 6, label: '+6 meses' },
+                  { count: 12, label: '+1 ano' },
+                ].map((opt) => (
+                  <button
+                    key={opt.count}
+                    type="button"
+                    onClick={() => setReplicateMonthsCount(opt.count)}
+                    className={`rounded-xl border py-2 text-xs font-bold transition ${
+                      replicateMonthsCount === opt.count
+                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                        : 'border-white/10 bg-zinc-900 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowReplicateModal(false)}
+                className="rounded-xl border border-white/10 bg-zinc-900 px-4 py-2 text-xs font-bold text-zinc-400 hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleReplicateSubmit}
+                disabled={replicating}
+                className="rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-2 text-xs font-bold text-black hover:brightness-110 shadow-lg shadow-emerald-500/20 transition disabled:opacity-50"
+              >
+                {replicating ? 'Replicando...' : `Confirmar (${replicateMonthsCount} ${replicateMonthsCount === 1 ? 'mês' : 'meses'})`}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

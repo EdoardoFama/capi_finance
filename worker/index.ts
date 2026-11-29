@@ -823,12 +823,70 @@ app.delete('/admin/users/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+// Helper para assegurar tabelas de orçamento e ganhos mensais
+async function ensureMonthlyBudgetTables(db: D1Database) {
+  try {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS category_monthly_budgets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+        month TEXT NOT NULL,
+        budget_cents INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (user_id, category_id, month)
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_cat_monthly_budgets_user_month ON category_monthly_budgets(user_id, month)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS income_monthly_amounts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        income_id INTEGER NOT NULL REFERENCES incomes(id) ON DELETE CASCADE,
+        month TEXT NOT NULL,
+        amount_cents INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (user_id, income_id, month)
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_income_monthly_amounts_user_month ON income_monthly_amounts(user_id, month)`),
+    ]);
+  } catch {
+    // Continua se já existem
+  }
+}
+
 // ---------- ganhos (incomes) ----------
 app.get('/incomes', async (c) => {
+  const uid = c.get('userId');
+  const month = c.req.query('month');
+  await ensureMonthlyBudgetTables(c.env.DB);
+
+  if (month && /^\d{4}-\d{2}$/.test(month)) {
+    const { results } = await c.env.DB.prepare(
+      `SELECT
+        i.id, i.name,
+        COALESCE(
+          (SELECT ima.amount_cents FROM income_monthly_amounts ima
+           WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month <= ?
+           ORDER BY ima.month DESC LIMIT 1),
+          i.amount_cents
+        ) AS amount_cents,
+        (SELECT ima.amount_cents FROM income_monthly_amounts ima
+         WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month = ?) AS current_month_amount_cents,
+        i.sort_order
+       FROM incomes i
+       WHERE i.user_id = ?
+       ORDER BY i.sort_order, i.id`,
+    )
+      .bind(month, month, uid)
+      .all();
+    return c.json(results);
+  }
+
   const { results } = await c.env.DB.prepare(
     'SELECT id, name, amount_cents, sort_order FROM incomes WHERE user_id = ? ORDER BY sort_order, id',
   )
-    .bind(c.get('userId'))
+    .bind(uid)
     .all();
   return c.json(results);
 });
@@ -837,7 +895,10 @@ app.post('/incomes', async (c) => {
   const data = await body(c);
   const name = str(data.name, 'nome')!;
   const amount = cents(data.amount_cents, 'valor')!;
+  const month = typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month) ? data.month : null;
   const uid = c.get('userId');
+  await ensureMonthlyBudgetTables(c.env.DB);
+
   const row = await guardUnique(() =>
     c.env.DB.prepare(
       `INSERT INTO incomes (user_id, name, amount_cents, sort_order)
@@ -845,8 +906,18 @@ app.post('/incomes', async (c) => {
        RETURNING id, name, amount_cents, sort_order`,
     )
       .bind(uid, name, amount, uid)
-      .first(),
+      .first<{ id: number; name: string; amount_cents: number; sort_order: number }>(),
   );
+
+  if (row && month) {
+    await c.env.DB.prepare(
+      `INSERT INTO income_monthly_amounts (user_id, income_id, month, amount_cents, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, income_id, month)
+       DO UPDATE SET amount_cents = excluded.amount_cents, updated_at = datetime('now')`,
+    ).bind(uid, row.id, month, amount).run();
+  }
+
   return c.json(row, 201);
 });
 
@@ -855,15 +926,47 @@ app.put('/incomes/:id', async (c) => {
   const data = await body(c);
   const name = str(data.name, 'nome', { required: false });
   const amount = cents(data.amount_cents, 'valor', { required: false });
+  const month = typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month) ? data.month : (c.req.query('month') || null);
+  const uid = c.get('userId');
+  await ensureMonthlyBudgetTables(c.env.DB);
+
+  if (month && amount !== null && amount !== undefined) {
+    await c.env.DB.prepare(
+      `INSERT INTO income_monthly_amounts (user_id, income_id, month, amount_cents, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, income_id, month)
+       DO UPDATE SET amount_cents = excluded.amount_cents, updated_at = datetime('now')`,
+    ).bind(uid, id, month, amount).run();
+  }
+
   const row = await guardUnique(() =>
     c.env.DB.prepare(
       `UPDATE incomes SET name = COALESCE(?, name), amount_cents = COALESCE(?, amount_cents)
        WHERE id = ? AND user_id = ? RETURNING id, name, amount_cents, sort_order`,
     )
-      .bind(name ?? null, amount ?? null, id, c.get('userId'))
+      .bind(name ?? null, month ? null : (amount ?? null), id, uid)
       .first(),
   );
   if (!row) bad('Ganho não encontrado', 404);
+
+  if (month) {
+    const effective = await c.env.DB.prepare(
+      `SELECT
+        i.id, i.name,
+        COALESCE(
+          (SELECT ima.amount_cents FROM income_monthly_amounts ima
+           WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month <= ?
+           ORDER BY ima.month DESC LIMIT 1),
+          i.amount_cents
+        ) AS amount_cents,
+        (SELECT ima.amount_cents FROM income_monthly_amounts ima
+         WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month = ?) AS current_month_amount_cents,
+        i.sort_order
+       FROM incomes i WHERE i.id = ? AND i.user_id = ?`,
+    ).bind(month, month, id, uid).first();
+    return c.json(effective ?? row);
+  }
+
   return c.json(row);
 });
 
@@ -875,10 +978,36 @@ app.delete('/incomes/:id', async (c) => {
 
 // ---------- categorias / gastos previstos ----------
 app.get('/categories', async (c) => {
+  const uid = c.get('userId');
+  const month = c.req.query('month');
+  await ensureMonthlyBudgetTables(c.env.DB);
+
+  if (month && /^\d{4}-\d{2}$/.test(month)) {
+    const { results } = await c.env.DB.prepare(
+      `SELECT
+        c.id, c.name,
+        COALESCE(
+          (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+           WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month <= ?
+           ORDER BY cmb.month DESC LIMIT 1),
+          c.budget_cents
+        ) AS budget_cents,
+        (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+         WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month = ?) AS current_month_budget_cents,
+        c.note, c.sort_order, COALESCE(c.is_fixed, 1) AS is_fixed, COALESCE(c.icon, '') AS icon
+       FROM categories c
+       WHERE c.user_id = ?
+       ORDER BY c.is_fixed DESC, c.sort_order, c.id`,
+    )
+      .bind(month, month, uid)
+      .all();
+    return c.json(results);
+  }
+
   const { results } = await c.env.DB.prepare(
     "SELECT id, name, budget_cents, note, sort_order, COALESCE(is_fixed, 1) AS is_fixed, COALESCE(icon, '') AS icon FROM categories WHERE user_id = ? ORDER BY is_fixed DESC, sort_order, id",
   )
-    .bind(c.get('userId'))
+    .bind(uid)
     .all();
   return c.json(results);
 });
@@ -890,7 +1019,10 @@ app.post('/categories', async (c) => {
   const note = str(data.note ?? '', 'observação', { required: false, max: 200 }) ?? '';
   const icon = str(data.icon ?? '', 'ícone', { required: false, max: 16 }) ?? '';
   const isFixed = data.is_fixed === 0 || data.is_fixed === false ? 0 : 1;
+  const month = typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month) ? data.month : null;
   const uid = c.get('userId');
+  await ensureMonthlyBudgetTables(c.env.DB);
+
   const row = await guardUnique(() =>
     c.env.DB.prepare(
       `INSERT INTO categories (user_id, name, budget_cents, note, sort_order, is_fixed, icon)
@@ -898,8 +1030,18 @@ app.post('/categories', async (c) => {
        RETURNING id, name, budget_cents, note, sort_order, is_fixed, icon`,
     )
       .bind(uid, name, budget, note, uid, isFixed, icon)
-      .first(),
+      .first<{ id: number; name: string; budget_cents: number; note: string; sort_order: number; is_fixed: number; icon: string }>(),
   );
+
+  if (row && month) {
+    await c.env.DB.prepare(
+      `INSERT INTO category_monthly_budgets (user_id, category_id, month, budget_cents, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, category_id, month)
+       DO UPDATE SET budget_cents = excluded.budget_cents, updated_at = datetime('now')`,
+    ).bind(uid, row.id, month, budget).run();
+  }
+
   return c.json(row, 201);
 });
 
@@ -930,6 +1072,19 @@ app.put('/categories/:id', async (c) => {
   const note = str(data.note, 'observação', { required: false, max: 200 });
   const icon = str(data.icon, 'ícone', { required: false, max: 16 });
   const isFixed = data.is_fixed !== undefined ? (data.is_fixed ? 1 : 0) : null;
+  const month = typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month) ? data.month : (c.req.query('month') || null);
+  const uid = c.get('userId');
+  await ensureMonthlyBudgetTables(c.env.DB);
+
+  if (month && budget !== null && budget !== undefined) {
+    await c.env.DB.prepare(
+      `INSERT INTO category_monthly_budgets (user_id, category_id, month, budget_cents, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(user_id, category_id, month)
+       DO UPDATE SET budget_cents = excluded.budget_cents, updated_at = datetime('now')`,
+    ).bind(uid, id, month, budget).run();
+  }
+
   const row = await guardUnique(() =>
     c.env.DB.prepare(
       `UPDATE categories SET name = COALESCE(?, name), budget_cents = COALESCE(?, budget_cents),
@@ -937,11 +1092,168 @@ app.put('/categories/:id', async (c) => {
        WHERE id = ? AND user_id = ?
        RETURNING id, name, budget_cents, note, sort_order, is_fixed, icon`,
     )
-      .bind(name ?? null, budget ?? null, note ?? null, isFixed, icon ?? null, id, c.get('userId'))
+      .bind(name ?? null, month ? null : (budget ?? null), note ?? null, isFixed, icon ?? null, id, uid)
       .first(),
   );
   if (!row) bad('Categoria não encontrada', 404);
+
+  if (month) {
+    const effective = await c.env.DB.prepare(
+      `SELECT
+        c.id, c.name,
+        COALESCE(
+          (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+           WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month <= ?
+           ORDER BY cmb.month DESC LIMIT 1),
+          c.budget_cents
+        ) AS budget_cents,
+        (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+         WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month = ?) AS current_month_budget_cents,
+        c.note, c.sort_order, COALESCE(c.is_fixed, 1) AS is_fixed, COALESCE(c.icon, '') AS icon
+       FROM categories c WHERE c.id = ? AND c.user_id = ?`,
+    ).bind(month, month, id, uid).first();
+    return c.json(effective ?? row);
+  }
+
   return c.json(row);
+});
+
+// ---------- replicação e cópia de orçamentos e ganhos ----------
+app.post('/budget/replicate', async (c) => {
+  const uid = c.get('userId');
+  const data = await body(c);
+  const fromMonth = str(data.from_month, 'mês de origem')!;
+  const toMonths: string[] = [];
+
+  if (Array.isArray(data.to_months)) {
+    for (const m of data.to_months) {
+      if (typeof m === 'string' && /^\d{4}-\d{2}$/.test(m)) toMonths.push(m);
+    }
+  } else {
+    const count = Math.min(24, Math.max(1, Number(data.months_count || 1)));
+    const [y, m] = fromMonth.split('-').map(Number);
+    for (let i = 1; i <= count; i++) {
+      const nextDate = new Date(y, m - 1 + i, 1);
+      toMonths.push(`${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, '0')}`);
+    }
+  }
+
+  if (toMonths.length === 0) bad('Nenhum mês de destino informado');
+
+  await ensureMonthlyBudgetTables(c.env.DB);
+
+  const { results: activeCats } = await c.env.DB.prepare(
+    `SELECT c.id,
+       COALESCE(
+         (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+          WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month <= ?
+          ORDER BY cmb.month DESC LIMIT 1),
+         c.budget_cents
+       ) AS budget_cents
+     FROM categories c WHERE c.user_id = ?`,
+  ).bind(fromMonth, uid).all<{ id: number; budget_cents: number }>();
+
+  const { results: activeIncomes } = await c.env.DB.prepare(
+    `SELECT i.id,
+       COALESCE(
+         (SELECT ima.amount_cents FROM income_monthly_amounts ima
+          WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month <= ?
+          ORDER BY ima.month DESC LIMIT 1),
+         i.amount_cents
+       ) AS amount_cents
+     FROM incomes i WHERE i.user_id = ?`,
+  ).bind(fromMonth, uid).all<{ id: number; amount_cents: number }>();
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const targetMonth of toMonths) {
+    for (const cat of activeCats) {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO category_monthly_budgets (user_id, category_id, month, budget_cents, updated_at)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id, category_id, month)
+           DO UPDATE SET budget_cents = excluded.budget_cents, updated_at = datetime('now')`,
+        ).bind(uid, cat.id, targetMonth, cat.budget_cents),
+      );
+    }
+    for (const inc of activeIncomes) {
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO income_monthly_amounts (user_id, income_id, month, amount_cents, updated_at)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id, income_id, month)
+           DO UPDATE SET amount_cents = excluded.amount_cents, updated_at = datetime('now')`,
+        ).bind(uid, inc.id, targetMonth, inc.amount_cents),
+      );
+    }
+  }
+
+  for (let i = 0; i < stmts.length; i += 100) {
+    await c.env.DB.batch(stmts.slice(i, i + 100));
+  }
+
+  return c.json({ ok: true, replicated_months: toMonths });
+});
+
+app.post('/budget/copy-previous', async (c) => {
+  const uid = c.get('userId');
+  const data = await body(c);
+  const targetMonth = str(data.target_month, 'mês de destino')!;
+  const [y, m] = targetMonth.split('-').map(Number);
+  const prevDate = new Date(y, m - 2, 1);
+  const prevMonth = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}`;
+
+  await ensureMonthlyBudgetTables(c.env.DB);
+
+  const { results: prevCats } = await c.env.DB.prepare(
+    `SELECT c.id,
+       COALESCE(
+         (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+          WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month <= ?
+          ORDER BY cmb.month DESC LIMIT 1),
+         c.budget_cents
+       ) AS budget_cents
+     FROM categories c WHERE c.user_id = ?`,
+  ).bind(prevMonth, uid).all<{ id: number; budget_cents: number }>();
+
+  const { results: prevIncomes } = await c.env.DB.prepare(
+    `SELECT i.id,
+       COALESCE(
+         (SELECT ima.amount_cents FROM income_monthly_amounts ima
+          WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month <= ?
+          ORDER BY ima.month DESC LIMIT 1),
+         i.amount_cents
+       ) AS amount_cents
+     FROM incomes i WHERE i.user_id = ?`,
+  ).bind(prevMonth, uid).all<{ id: number; amount_cents: number }>();
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const cat of prevCats) {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO category_monthly_budgets (user_id, category_id, month, budget_cents, updated_at)
+         VALUES (?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id, category_id, month)
+         DO UPDATE SET budget_cents = excluded.budget_cents, updated_at = datetime('now')`,
+      ).bind(uid, cat.id, targetMonth, cat.budget_cents),
+    );
+  }
+  for (const inc of prevIncomes) {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO income_monthly_amounts (user_id, income_id, month, amount_cents, updated_at)
+         VALUES (?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(user_id, income_id, month)
+         DO UPDATE SET amount_cents = excluded.amount_cents, updated_at = datetime('now')`,
+      ).bind(uid, inc.id, targetMonth, inc.amount_cents),
+    );
+  }
+
+  for (let i = 0; i < stmts.length; i += 100) {
+    await c.env.DB.batch(stmts.slice(i, i + 100));
+  }
+
+  return c.json({ ok: true, target_month: targetMonth, from_month: prevMonth });
 });
 
 app.delete('/categories/:id', async (c) => {
@@ -1612,17 +1924,35 @@ app.get('/dashboard', async (c) => {
   const [start, end] = monthRange(month);
   const uid = c.get('userId');
 
+  await ensureMonthlyBudgetTables(c.env.DB);
+
   const [cats, inc] = await c.env.DB.batch<Record<string, number | string>>([
     c.env.DB.prepare(
-      `SELECT c.id, c.name, c.budget_cents, c.note, c.sort_order, COALESCE(c.is_fixed, 1) AS is_fixed,
+      `SELECT c.id, c.name,
+              COALESCE(
+                (SELECT cmb.budget_cents FROM category_monthly_budgets cmb
+                 WHERE cmb.user_id = c.user_id AND cmb.category_id = c.id AND cmb.month <= ?
+                 ORDER BY cmb.month DESC LIMIT 1),
+                c.budget_cents
+              ) AS budget_cents,
+              c.note, c.sort_order, COALESCE(c.is_fixed, 1) AS is_fixed,
               COALESCE(c.icon, '') AS icon,
               COALESCE(SUM(e.amount_cents), 0) AS spent_cents, COUNT(e.id) AS count
        FROM categories c
        LEFT JOIN expenses e ON e.category_id = c.id AND e.user_id = c.user_id AND e.spent_on >= ? AND e.spent_on < ?
        WHERE c.user_id = ?
        GROUP BY c.id ORDER BY c.is_fixed DESC, c.sort_order, c.id`,
-    ).bind(start, end, uid),
-    c.env.DB.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS total FROM incomes WHERE user_id = ?').bind(uid),
+    ).bind(month, start, end, uid),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(
+         COALESCE(
+           (SELECT ima.amount_cents FROM income_monthly_amounts ima
+            WHERE ima.user_id = i.user_id AND ima.income_id = i.id AND ima.month <= ?
+            ORDER BY ima.month DESC LIMIT 1),
+           i.amount_cents
+         )
+       ), 0) AS total FROM incomes i WHERE i.user_id = ?`,
+    ).bind(month, uid),
   ]);
 
   // Busca marcações de categorias quitadas e desbloqueadas no mês
@@ -2313,7 +2643,7 @@ app.get('/credit-card/invoice', async (c) => {
 
   const { results: expenses } = await c.env.DB.prepare(
     `${EXPENSE_SELECT} WHERE e.user_id = ? AND e.payment_method = 'credit' AND ${INVOICE_COND}
-     ORDER BY e.spent_on DESC, e.id DESC`,
+     ORDER BY e.spent_on DESC, e.created_at DESC, e.id DESC`,
   )
     .bind(uid, ...invoiceBinds(month))
     .all();
