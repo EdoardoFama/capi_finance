@@ -22,5 +22,12 @@
   ],
   "observability": {
     "enabled": true
+  },
+  "vars": {
+    "VAPID_PUBLIC_KEY": "BNlu2z-S-wBCadameMAGKN8I4Hia_QskZpeVsYq33iqkINTAZY4q546xBKCna8MXNEn4-yiYHJMm1SdbzP5Tgb4",
+    "VAPID_SUBJECT": "mailto:capi-finance@capi-finance.workers.dev"
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
   }
 }

@@ -1,5 +1,5 @@
 // Service Worker para Capi Finance PWA
-const CACHE_NAME = 'capi-finance-v1';
+const CACHE_NAME = 'capi-finance-v2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -62,5 +62,54 @@ self.addEventListener('fetch', (event) => {
           }
         });
       })
+  );
+});
+
+// Recebimento de notificações Web Push na barra do dispositivo (mesmo com o app fechado)
+self.addEventListener('push', (event) => {
+  let data = {
+    title: 'Capi Finance',
+    body: 'Você tem um lembrete pendente.',
+    url: '/calendario',
+    tag: 'capi-push',
+  };
+  if (event.data) {
+    try {
+      data = { ...data, ...event.data.json() };
+    } catch {
+      data.body = event.data.text();
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title || 'Capi Finance', {
+      body: data.body || '',
+      icon: data.icon || '/icons/icon-192.png',
+      badge: data.badge || '/icons/icon-192.png',
+      tag: data.tag || 'capi-push',
+      renotify: true,
+      vibrate: [200, 100, 200],
+      data: { url: data.url || '/calendario' },
+    })
+  );
+});
+
+// Ao tocar na notificação, foca ou abre o app na rota correspondente
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/calendario';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientsList) => {
+      for (const client of clientsList) {
+        if ('focus' in client) {
+          if ('navigate' in client) {
+            client.navigate(targetUrl).catch(() => {});
+          }
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
   );
 });

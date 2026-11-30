@@ -26,6 +26,7 @@ import {
   verifyCsrfAndOrigin,
 } from './security';
 import { parseNubankNotification, cleanEstablishmentName } from './nubank-parser';
+import { sendWebPush, type VapidConfig } from './webpush';
 
 type Env = {
   DB: D1Database;
@@ -33,6 +34,9 @@ type Env = {
   SMTP_USER?: string;
   SMTP_PASS?: string;
   ENCRYPTION_SECRET?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_JWK?: string;
+  VAPID_SUBJECT?: string;
 };
 type Vars = { userId: number; username: string; sessionId: string; isAdmin: boolean };
 type AppEnv = { Bindings: Env; Variables: Vars };
@@ -105,25 +109,60 @@ function monthRange(month: string | undefined) {
   return [`${month}-01`, `${next}-01`] as const;
 }
 
+/** Soma ou subtrai meses de um YYYY-MM */
+function addMonthsYM(ym: string, delta: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Valida e resolve o mês de referência (YYYY-MM), caindo para o mês da data se omitido */
+function resolveRefMonth(raw: unknown, fallbackIsoDate: string): string {
+  if (raw === undefined || raw === null || raw === '') return fallbackIsoDate.slice(0, 7);
+  if (typeof raw !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw.trim())) {
+    bad('Mês de referência inválido (use YYYY-MM)');
+  }
+  return raw.trim();
+}
+
 /**
- * Condição SQL da fatura do cartão (fecha dia 21, vence dia 27). Usa 6 binds (ver invoiceBinds).
- * Fatura do mês M =
- *  - tudo do mês M até o dia 20;
- *  - parcelas (installment_total > 1) do mês M inteiro (já gravadas na data da fatura);
- *  - compras à vista feitas do dia 21 do mês anterior em diante.
- * Compras à vista a partir do dia 21 do mês M vão para a fatura M+1.
- * Nenhum outro lançamento (parcelas) é deslocado.
+ * Gera a data real (spent_on) e o mês de referência (reference_month) de cada parcela.
+ * - Parcela 1: mantém a data real da compra e o mês de referência escolhido pelo usuário.
+ * - Parcelas 2..N: alinhadas no dia 21 do mês anterior à fatura (fechamento/virada),
+ *   com reference_month apontando para o mês da fatura correspondente.
  */
-const INVOICE_COND = `((spent_on >= ? AND spent_on < ?) OR (spent_on >= ? AND spent_on < ? AND COALESCE(installment_total, 1) > 1) OR (spent_on >= ? AND spent_on < ? AND COALESCE(installment_total, 1) <= 1))`;
+function computeInstallmentEntry(
+  spentOn: string,
+  installmentIndex: number,
+  firstRefMonth: string,
+  closingDay = 21,
+): { spent_on: string; reference_month: string } {
+  if (installmentIndex === 1) {
+    return { spent_on: spentOn, reference_month: firstRefMonth };
+  }
+  const day = Number(spentOn.slice(8, 10));
+  const spentYM = spentOn.slice(0, 7);
+  const firstInvoiceMonth = day >= closingDay ? addMonthsYM(spentYM, 1) : spentYM;
+  const targetInvoiceMonth = addMonthsYM(firstInvoiceMonth, installmentIndex - 1);
+  const prevMonth = addMonthsYM(targetInvoiceMonth, -1);
+  const dStr = String(closingDay).padStart(2, '0');
+  return {
+    spent_on: `${prevMonth}-${dStr}`,
+    reference_month: targetInvoiceMonth,
+  };
+}
+
+/**
+ * Condição SQL da fatura do cartão (fecha dia 21, vence dia 27). Usa 2 binds (ver invoiceBinds).
+ * Fatura do mês M = compras no crédito (à vista ou parceladas) entre dia 21 de (M-1) e dia 20 de M.
+ */
+const INVOICE_COND = `(spent_on >= ? AND spent_on < ?)`;
 
 function invoiceBinds(month: string | undefined, closingDay = 21): string[] {
   if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) bad('Mês inválido (use YYYY-MM)');
-  const [y, m] = month!.split('-').map(Number);
-  const prev = new Date(y, m - 2, 1);
-  const prevKey = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
-  const [monthStart, nextStart] = monthRange(month);
+  const prevKey = addMonthsYM(month!, -1);
   const d = String(closingDay).padStart(2, '0');
-  return [monthStart, `${month}-${d}`, `${month}-${d}`, nextStart, `${prevKey}-${d}`, monthStart];
+  return [`${prevKey}-${d}`, `${month}-${d}`];
 }
 
 const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
@@ -796,6 +835,7 @@ app.delete('/admin/users/:id', async (c) => {
   // Exclusão em cascata atômica de todos os registros pertencentes ao usuário
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(targetId),
+    c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM expenses WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM inflows WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM account_balances WHERE user_id = ?').bind(targetId),
@@ -1322,7 +1362,8 @@ app.post('/categories/:id/check', async (c) => {
 type AccountId = string;
 
 const EXPENSE_SELECT = `SELECT e.id, e.category_id, c.name AS category_name, e.amount_cents,
-  e.title, e.description, e.spent_on, e.payment_method, COALESCE(e.account_id, 'nubank') AS account_id,
+  e.title, e.description, e.spent_on, COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) AS reference_month,
+  e.payment_method, COALESCE(e.account_id, 'nubank') AS account_id,
   e.installment_current, e.installment_total,
   e.installment_group_id, COALESCE(e.tags, '') AS tags, e.created_at FROM expenses e JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id`;
 
@@ -1340,12 +1381,13 @@ function addMonthsToDate(isoDate: string, monthsToAdd: number): string {
 }
 
 app.get('/expenses', async (c) => {
-  const [start, end] = monthRange(c.req.query('month'));
+  const monthParam = c.req.query('month');
+  monthRange(monthParam); // valida YYYY-MM
   const { results } = await c.env.DB.prepare(
-    `${EXPENSE_SELECT} WHERE e.user_id = ? AND e.spent_on >= ? AND e.spent_on < ?
+    `${EXPENSE_SELECT} WHERE e.user_id = ? AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) = ?
      ORDER BY e.spent_on DESC, e.id DESC`,
   )
-    .bind(c.get('userId'), start, end)
+    .bind(c.get('userId'), monthParam!)
     .all();
   return c.json(results);
 });
@@ -1357,13 +1399,13 @@ app.get('/expenses/range', async (c) => {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(endMonth)) {
     bad('Período inválido (use YYYY-MM)');
   }
-  const [start] = monthRange(startMonth);
-  const [, end] = monthRange(endMonth);
   const { results } = await c.env.DB.prepare(
-    `${EXPENSE_SELECT} WHERE e.user_id = ? AND e.spent_on >= ? AND e.spent_on < ?
+    `${EXPENSE_SELECT} WHERE e.user_id = ?
+       AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) >= ?
+       AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) <= ?
      ORDER BY e.spent_on DESC, e.id DESC`,
   )
-    .bind(uid, start, end)
+    .bind(uid, startMonth, endMonth)
     .all();
   return c.json(results);
 });
@@ -1401,6 +1443,7 @@ app.post('/expenses', async (c) => {
   const tags = str(data.tags ?? '', 'tags', { required: false, max: 120 }) ?? '';
   const spentOn = str(data.spent_on, 'data')!;
   if (!isDate(spentOn)) bad('Data inválida');
+  const refMonth = resolveRefMonth(data.reference_month, spentOn);
   await assertCategory(c, categoryId, uid);
 
   // Conta de pagamento validada contra as contas do próprio usuário
@@ -1416,16 +1459,16 @@ app.post('/expenses', async (c) => {
 
   if (installments === 1) {
     const { id } = (await c.env.DB.prepare(
-      `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, tags)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?) RETURNING id`,
+      `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?) RETURNING id`,
     )
-      .bind(uid, categoryId, amount, title, description, spentOn, paymentMethod, accountId, tags)
+      .bind(uid, categoryId, amount, title, description, spentOn, refMonth, paymentMethod, accountId, tags)
       .first<{ id: number }>())!;
     const row = await c.env.DB.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.user_id = ?`).bind(id, uid).first();
     return c.json(row, 201);
   }
 
-  // Parcelado em N vezes
+  // Parcelado em N vezes (parcelas futuras alinhadas no dia 21 do mês anterior ao fechamento)
   const groupId = randomToken();
   const baseInstallment = Math.floor(amount / installments);
   const remainder = amount % installments; // centavos sobressalentes adicionados na primeira parcela
@@ -1433,12 +1476,29 @@ app.post('/expenses', async (c) => {
   const statements: D1PreparedStatement[] = [];
   for (let i = 1; i <= installments; i++) {
     const installmentAmount = i === 1 ? baseInstallment + remainder : baseInstallment;
-    const installmentDate = addMonthsToDate(spentOn, i - 1);
+    const { spent_on: installmentDate, reference_month: instRefMonth } = computeInstallmentEntry(
+      spentOn,
+      i,
+      refMonth,
+    );
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, installment_group_id, tags)
-         VALUES (?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?)`,
-      ).bind(uid, categoryId, installmentAmount, title, description, installmentDate, accountId, i, installments, groupId, tags),
+        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, tags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?)`,
+      ).bind(
+        uid,
+        categoryId,
+        installmentAmount,
+        title,
+        description,
+        installmentDate,
+        instRefMonth,
+        accountId,
+        i,
+        installments,
+        groupId,
+        tags,
+      ),
     );
   }
 
@@ -1510,10 +1570,14 @@ app.put('/expenses/:id', async (c) => {
     ? data.payment_method
     : null;
 
-  const current = await c.env.DB.prepare('SELECT installment_group_id FROM expenses WHERE id = ? AND user_id = ?')
+  const current = await c.env.DB.prepare('SELECT installment_group_id, spent_on FROM expenses WHERE id = ? AND user_id = ?')
     .bind(id, uid)
-    .first<{ installment_group_id: string | null }>();
+    .first<{ installment_group_id: string | null; spent_on: string }>();
   if (!current) bad('Lançamento não encontrado', 404);
+
+  const refMonth = data.reference_month !== undefined
+    ? resolveRefMonth(data.reference_month, spentOn ?? current.spent_on)
+    : null;
 
   if (allInstallments && current.installment_group_id) {
     await c.env.DB.prepare(
@@ -1531,11 +1595,24 @@ app.put('/expenses/:id', async (c) => {
   const updated = await c.env.DB.prepare(
     `UPDATE expenses SET category_id = COALESCE(?, category_id), amount_cents = COALESCE(?, amount_cents),
      title = COALESCE(?, title), description = COALESCE(?, description), spent_on = COALESCE(?, spent_on),
+     reference_month = COALESCE(?, reference_month),
      account_id = COALESCE(?, account_id), payment_method = COALESCE(?, payment_method),
      tags = COALESCE(?, tags)
      WHERE id = ? AND user_id = ? RETURNING id`,
   )
-    .bind(categoryId ?? null, amount ?? null, title ?? null, description ?? null, spentOn ?? null, rawAccount, rawMethod, tags ?? null, id, uid)
+    .bind(
+      categoryId ?? null,
+      amount ?? null,
+      title ?? null,
+      description ?? null,
+      spentOn ?? null,
+      refMonth,
+      rawAccount,
+      rawMethod,
+      tags ?? null,
+      id,
+      uid,
+    )
     .first();
   if (!updated) bad('Lançamento não encontrado', 404);
   const row = await c.env.DB.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.user_id = ?`).bind(id, uid).first();
@@ -1565,17 +1642,49 @@ app.delete('/expenses/:id', async (c) => {
 
 // ---------- entradas (inflows) ----------
 app.get('/inflows', async (c) => {
-  const [start, end] = monthRange(c.req.query('month'));
+  const monthParam = c.req.query('month');
+  monthRange(monthParam); // valida YYYY-MM
   const { results } = await c.env.DB.prepare(
-    `SELECT id, account_id, amount_cents, description, received_on, created_at
+    `SELECT id, account_id, amount_cents, description, received_on,
+            COALESCE(reference_month, substr(received_on, 1, 7)) AS reference_month, created_at
      FROM inflows
-     WHERE user_id = ? AND received_on >= ? AND received_on < ?
+     WHERE user_id = ? AND COALESCE(reference_month, substr(received_on, 1, 7)) = ?
      ORDER BY received_on DESC, id DESC`,
   )
-    .bind(c.get('userId'), start, end)
+    .bind(c.get('userId'), monthParam!)
     .all();
   return c.json(results);
 });
+
+async function buildAccountBalanceDeltaStmt(
+  db: D1Database,
+  uid: number,
+  accountId: string,
+  month: string,
+  deltaCents: number,
+): Promise<D1PreparedStatement> {
+  const existing = await db
+    .prepare(`SELECT id, initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? AND month = ?`)
+    .bind(uid, accountId, month)
+    .first<{ id: number; initial_cents: number }>();
+
+  if (existing) {
+    return db
+      .prepare(`UPDATE account_balances SET initial_cents = MAX(0, initial_cents + ?) WHERE id = ? AND user_id = ?`)
+      .bind(deltaCents, existing.id, uid);
+  }
+  const prev = await db
+    .prepare(`SELECT initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? AND month <= ? ORDER BY month DESC, updated_at DESC LIMIT 1`)
+    .bind(uid, accountId, month)
+    .first<{ initial_cents: number }>();
+  const base = Math.max(0, (prev?.initial_cents ?? 0) + deltaCents);
+  return db
+    .prepare(
+      `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
+       VALUES (?, ?, ?, ?, datetime('now'))`,
+    )
+    .bind(uid, month, accountId, base);
+}
 
 app.post('/inflows', async (c) => {
   const data = await body(c);
@@ -1586,43 +1695,82 @@ app.post('/inflows', async (c) => {
   if (!isDate(receivedOn)) bad('Data inválida');
 
   const accountId = await resolveUserAccountSlug(c, data.account_id, uid);
-  const month = receivedOn.slice(0, 7);
-
-  // Verifica saldo existente da conta antes de executar transação em lote
-  const existing = await c.env.DB.prepare(
-    `SELECT id, initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? AND month = ?`,
-  )
-    .bind(uid, accountId, month)
-    .first<{ id: number; initial_cents: number }>();
-
-  let balanceStmt: D1PreparedStatement;
-  if (existing) {
-    balanceStmt = c.env.DB.prepare(
-      `UPDATE account_balances SET initial_cents = initial_cents + ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`,
-    ).bind(amount, existing.id, uid);
-  } else {
-    const prev = await c.env.DB.prepare(
-      `SELECT initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? ORDER BY updated_at DESC LIMIT 1`,
-    )
-      .bind(uid, accountId)
-      .first<{ initial_cents: number }>();
-
-    const base = (prev?.initial_cents ?? 0) + amount;
-    balanceStmt = c.env.DB.prepare(
-      `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'))`,
-    ).bind(uid, month, accountId, base);
-  }
+  const refMonth = resolveRefMonth(data.reference_month, receivedOn);
+  const balanceStmt = await buildAccountBalanceDeltaStmt(c.env.DB, uid, accountId, refMonth, amount);
 
   const [inflowRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
-       VALUES (?, ?, ?, ?, ?) RETURNING id, account_id, amount_cents, description, received_on, created_at`,
-    ).bind(uid, accountId, amount, description, receivedOn),
+      `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on, reference_month)
+       VALUES (?, ?, ?, ?, ?, ?)
+       RETURNING id, account_id, amount_cents, description, received_on,
+                 COALESCE(reference_month, substr(received_on, 1, 7)) AS reference_month, created_at`,
+    ).bind(uid, accountId, amount, description, receivedOn, refMonth),
     balanceStmt,
   ]);
 
   return c.json(inflowRes.results[0], 201);
+});
+
+app.put('/inflows/:id', async (c) => {
+  const id = idParam(c.req.param('id'));
+  const data = await body(c);
+  const uid = c.get('userId');
+
+  const current = await c.env.DB.prepare(
+    `SELECT id, account_id, amount_cents, description, received_on,
+            COALESCE(reference_month, substr(received_on, 1, 7)) AS ref_month
+     FROM inflows WHERE id = ? AND user_id = ?`,
+  )
+    .bind(id, uid)
+    .first<{ id: number; account_id: string; amount_cents: number; description: string; received_on: string; ref_month: string }>();
+  if (!current) bad('Entrada não encontrada', 404);
+
+  const newAmount = cents(data.amount_cents, 'valor', { required: false, min: 1 }) ?? current.amount_cents;
+  const newDesc = data.description !== undefined
+    ? (str(data.description, 'descrição', { required: false, max: 200 }) ?? '')
+    : current.description;
+  const newDate = data.received_on !== undefined ? str(data.received_on, 'data')! : current.received_on;
+  if (!isDate(newDate)) bad('Data inválida');
+
+  const newAccount = typeof data.account_id === 'string' && data.account_id.trim()
+    ? await resolveUserAccountSlug(c, data.account_id, uid)
+    : current.account_id;
+  const newRefMonth = data.reference_month !== undefined
+    ? resolveRefMonth(data.reference_month, newDate)
+    : current.ref_month;
+
+  const stmts: D1PreparedStatement[] = [];
+  if (newAmount !== current.amount_cents || newAccount !== current.account_id || newRefMonth !== current.ref_month) {
+    if (newAccount === current.account_id && newRefMonth === current.ref_month) {
+      stmts.push(await buildAccountBalanceDeltaStmt(c.env.DB, uid, newAccount, newRefMonth, newAmount - current.amount_cents));
+    } else {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE account_balances SET initial_cents = MAX(0, initial_cents - ?)
+           WHERE user_id = ? AND account_id = ? AND month = ?`,
+        ).bind(current.amount_cents, uid, current.account_id, current.ref_month),
+      );
+      stmts.push(await buildAccountBalanceDeltaStmt(c.env.DB, uid, newAccount, newRefMonth, newAmount));
+    }
+  }
+
+  stmts.push(
+    c.env.DB.prepare(
+      `UPDATE inflows SET account_id = ?, amount_cents = ?, description = ?, received_on = ?, reference_month = ?
+       WHERE id = ? AND user_id = ?`,
+    ).bind(newAccount, newAmount, newDesc, newDate, newRefMonth, id, uid),
+  );
+
+  await c.env.DB.batch(stmts);
+
+  const row = await c.env.DB.prepare(
+    `SELECT id, account_id, amount_cents, description, received_on,
+            COALESCE(reference_month, substr(received_on, 1, 7)) AS reference_month, created_at
+     FROM inflows WHERE id = ? AND user_id = ?`,
+  )
+    .bind(id, uid)
+    .first();
+  return c.json(row);
 });
 
 app.delete('/inflows/:id', async (c) => {
@@ -1630,18 +1778,18 @@ app.delete('/inflows/:id', async (c) => {
   const uid = c.get('userId');
 
   const inflow = await c.env.DB.prepare(
-    'SELECT account_id, amount_cents, received_on FROM inflows WHERE id = ? AND user_id = ?',
+    `SELECT account_id, amount_cents, COALESCE(reference_month, substr(received_on, 1, 7)) AS ref_month
+     FROM inflows WHERE id = ? AND user_id = ?`,
   )
     .bind(id, uid)
-    .first<{ account_id: string; amount_cents: number; received_on: string }>();
+    .first<{ account_id: string; amount_cents: number; ref_month: string }>();
 
   if (inflow) {
-    const month = inflow.received_on.slice(0, 7);
     await c.env.DB.batch([
       c.env.DB.prepare(
-        `UPDATE account_balances SET initial_cents = MAX(0, initial_cents - ?), updated_at = datetime('now')
+        `UPDATE account_balances SET initial_cents = MAX(0, initial_cents - ?)
          WHERE user_id = ? AND account_id = ? AND month = ?`,
-      ).bind(inflow.amount_cents, uid, inflow.account_id, month),
+      ).bind(inflow.amount_cents, uid, inflow.account_id, inflow.ref_month),
       c.env.DB.prepare('DELETE FROM inflows WHERE id = ? AND user_id = ?').bind(id, uid),
     ]);
   }
@@ -1817,6 +1965,16 @@ app.put('/reminders/:id', async (c) => {
     updates.push('recurrence = ?');
     params.push(data.recurrence === 'monthly' ? 'monthly' : 'none');
   }
+  if (
+    data.date !== undefined ||
+    data.time !== undefined ||
+    data.notify === 1 ||
+    data.notify === true ||
+    data.is_completed === 0 ||
+    data.is_completed === false
+  ) {
+    updates.push('notified_at = NULL');
+  }
 
   params.push(id, uid);
   await c.env.DB.prepare(`UPDATE reminders SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`)
@@ -1939,10 +2097,10 @@ app.get('/dashboard', async (c) => {
               COALESCE(c.icon, '') AS icon,
               COALESCE(SUM(e.amount_cents), 0) AS spent_cents, COUNT(e.id) AS count
        FROM categories c
-       LEFT JOIN expenses e ON e.category_id = c.id AND e.user_id = c.user_id AND e.spent_on >= ? AND e.spent_on < ?
+       LEFT JOIN expenses e ON e.category_id = c.id AND e.user_id = c.user_id AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) = ?
        WHERE c.user_id = ?
        GROUP BY c.id ORDER BY c.is_fixed DESC, c.sort_order, c.id`,
-    ).bind(month, start, end, uid),
+    ).bind(month, month, uid),
     c.env.DB.prepare(
       `SELECT COALESCE(SUM(
          COALESCE(
@@ -2051,9 +2209,9 @@ app.get('/dashboard', async (c) => {
 
   // Projeção de Fechamento do Mês ("Quanto vai me sobrar?")
   const inflowRow = await c.env.DB.prepare(
-    'SELECT COALESCE(SUM(amount_cents), 0) AS total FROM inflows WHERE user_id = ? AND received_on >= ? AND received_on < ?'
+    'SELECT COALESCE(SUM(amount_cents), 0) AS total FROM inflows WHERE user_id = ? AND COALESCE(reference_month, substr(received_on, 1, 7)) = ?'
   )
-    .bind(uid, start, end)
+    .bind(uid, month)
     .first<{ total: number }>();
   const inflowsTotalCents = inflowRow?.total ?? 0;
 
@@ -2097,9 +2255,9 @@ app.get('/dashboard', async (c) => {
 
   const [topExpRows, heatmapRows, goalsRows] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `${EXPENSE_SELECT} WHERE e.user_id = ? AND e.spent_on >= ? AND e.spent_on < ?
+      `${EXPENSE_SELECT} WHERE e.user_id = ? AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) = ?
        ORDER BY e.amount_cents DESC, e.id DESC LIMIT 5`,
-    ).bind(uid, start, end),
+    ).bind(uid, month),
     c.env.DB.prepare(
       `SELECT spent_on AS date, COALESCE(SUM(amount_cents), 0) AS total_cents, COUNT(*) AS count
        FROM expenses
@@ -2149,28 +2307,32 @@ app.get('/analytics/monthly', async (c) => {
   const [earliestStart] = monthRange(months[0]);
   const [, latestEnd] = monthRange(months[months.length - 1]);
 
-  // Busca saídas agrupadas por mês
+  // Busca saídas agrupadas por mês de referência
   const { results: expensesRows } = await c.env.DB.prepare(
-    `SELECT strftime('%Y-%m', spent_on) as month,
+    `SELECT COALESCE(reference_month, substr(spent_on, 1, 7)) as month,
             COALESCE(SUM(amount_cents), 0) as total_expenses,
             COALESCE(SUM(CASE WHEN payment_method = 'credit' THEN amount_cents ELSE 0 END), 0) as credit_card,
             COALESCE(SUM(CASE WHEN payment_method != 'credit' THEN amount_cents ELSE 0 END), 0) as debit
      FROM expenses
-     WHERE user_id = ? AND spent_on >= ? AND spent_on < ?
-     GROUP BY strftime('%Y-%m', spent_on)`
+     WHERE user_id = ?
+       AND COALESCE(reference_month, substr(spent_on, 1, 7)) >= ?
+       AND COALESCE(reference_month, substr(spent_on, 1, 7)) <= ?
+     GROUP BY COALESCE(reference_month, substr(spent_on, 1, 7))`
   )
-    .bind(uid, earliestStart, latestEnd)
+    .bind(uid, months[0], months[months.length - 1])
     .all<{ month: string; total_expenses: number; credit_card: number; debit: number }>();
 
-  // Busca entradas agrupadas por mês
+  // Busca entradas agrupadas por mês de referência
   const { results: inflowsRows } = await c.env.DB.prepare(
-    `SELECT strftime('%Y-%m', received_on) as month,
+    `SELECT COALESCE(reference_month, substr(received_on, 1, 7)) as month,
             COALESCE(SUM(amount_cents), 0) as total_inflows
      FROM inflows
-     WHERE user_id = ? AND received_on >= ? AND received_on < ?
-     GROUP BY strftime('%Y-%m', received_on)`
+     WHERE user_id = ?
+       AND COALESCE(reference_month, substr(received_on, 1, 7)) >= ?
+       AND COALESCE(reference_month, substr(received_on, 1, 7)) <= ?
+     GROUP BY COALESCE(reference_month, substr(received_on, 1, 7))`
   )
-    .bind(uid, earliestStart, latestEnd)
+    .bind(uid, months[0], months[months.length - 1])
     .all<{ month: string; total_inflows: number }>();
 
   // Busca investimentos agrupados por mês
@@ -3309,11 +3471,15 @@ app.post('/integrations/nubank', async (c) => {
       const statements: D1PreparedStatement[] = [];
       for (let i = 1; i <= parsed.installments; i++) {
         const instAmount = i === 1 ? baseInstallment + remainder : baseInstallment;
-        const instDate = addMonthsToDate(today, i - 1);
+        const { spent_on: instDate, reference_month: instRefMonth } = computeInstallmentEntry(
+          today,
+          i,
+          today.slice(0, 7),
+        );
         statements.push(
           c.env.DB.prepare(
-            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, installment_group_id)
-             VALUES (?, ?, ?, ?, ?, ?, 'credit', 'nubank', ?, ?, ?)`
+            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', 'nubank', ?, ?, ?)`
           ).bind(
             user.id,
             categoryId,
@@ -3321,6 +3487,7 @@ app.post('/integrations/nubank', async (c) => {
             parsed.title,
             parsed.description,
             instDate,
+            instRefMonth,
             i,
             parsed.installments,
             groupId
@@ -3436,4 +3603,225 @@ app.post('/integrations/nubank', async (c) => {
   return c.json({ ok: false, message: 'Tipo não processável' }, 400);
 });
 
-export default app;
+// ============================================================================
+// WEB PUSH NOTIFICATIONS (VAPID + CRON TRIGGER PARA LEMBRETES)
+// ============================================================================
+
+function getVapidConfig(env: Env): VapidConfig | null {
+  if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_JWK) return null;
+  return {
+    publicKey: env.VAPID_PUBLIC_KEY,
+    privateJwk: env.VAPID_PRIVATE_JWK,
+    subject: env.VAPID_SUBJECT || 'mailto:capi-finance@capi-finance.workers.dev',
+  };
+}
+
+function getNowBrasiliaDateTime(): { date: string; time: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date());
+  const map = new Map(parts.map((p) => [p.type, p.value]));
+  const hour = map.get('hour') === '24' ? '00' : map.get('hour') || '00';
+  return {
+    date: `${map.get('year')}-${map.get('month')}-${map.get('day')}`,
+    time: `${hour}:${map.get('minute')}`,
+  };
+}
+
+app.get('/push/vapid-public-key', (c) => {
+  return c.json({
+    public_key: c.env.VAPID_PUBLIC_KEY ?? null,
+    enabled: Boolean(getVapidConfig(c.env)),
+  });
+});
+
+app.get('/push/status', async (c) => {
+  const uid = c.get('userId');
+  const row = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?',
+  )
+    .bind(uid)
+    .first<{ cnt: number }>();
+  const cnt = Number(row?.cnt ?? 0);
+  return c.json({
+    subscribed: cnt > 0,
+    count: cnt,
+    vapid_enabled: Boolean(getVapidConfig(c.env)),
+  });
+});
+
+app.post('/push/subscribe', async (c) => {
+  const uid = c.get('userId');
+  const data = await body(c);
+  const endpoint = str(data.endpoint, 'endpoint', { max: 1000 })!;
+  if (!endpoint.startsWith('https://')) bad('Endpoint Push inválido');
+
+  const keys = data.keys as Record<string, unknown> | undefined;
+  const p256dh = str(keys?.p256dh, 'p256dh', { max: 500 })!;
+  const auth = str(keys?.auth, 'auth', { max: 500 })!;
+  const ua = (c.req.header('user-agent') || '').slice(0, 250);
+
+  await c.env.DB.prepare(
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, updated_at)
+     VALUES (?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(endpoint)
+     DO UPDATE SET user_id = excluded.user_id,
+                   p256dh = excluded.p256dh,
+                   auth = excluded.auth,
+                   user_agent = excluded.user_agent,
+                   updated_at = datetime('now')`,
+  )
+    .bind(uid, endpoint, p256dh, auth, ua)
+    .run();
+
+  return c.json({ ok: true });
+});
+
+app.post('/push/unsubscribe', async (c) => {
+  const uid = c.get('userId');
+  const data = await body(c).catch(() => ({} as Record<string, unknown>));
+  const endpoint = typeof data.endpoint === 'string' && data.endpoint.trim() ? data.endpoint.trim() : null;
+
+  if (endpoint) {
+    await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?')
+      .bind(uid, endpoint)
+      .run();
+  } else {
+    await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').bind(uid).run();
+  }
+  return c.json({ ok: true });
+});
+
+app.post('/push/test', async (c) => {
+  const uid = c.get('userId');
+  const vapid = getVapidConfig(c.env);
+  if (!vapid) bad('Web Push não configurado no servidor (chaves VAPID ausentes)', 400);
+
+  const { results: subs } = await c.env.DB.prepare(
+    'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?',
+  )
+    .bind(uid)
+    .all<{ id: number; endpoint: string; p256dh: string; auth: string }>();
+
+  if (subs.length === 0) bad('Nenhum dispositivo inscrito para receber notificações Push neste usuário', 400);
+
+  let sent = 0;
+  let failed = 0;
+  let removed = 0;
+  let lastError = '';
+
+  for (const sub of subs) {
+    const res = await sendWebPush(
+      sub,
+      {
+        title: '🔔 Capi Finance',
+        body: 'Notificações na barra ativadas! Seus lembretes da agenda chegarão aqui no horário.',
+        url: '/calendario',
+        tag: 'capi-test',
+      },
+      vapid,
+    );
+    if (res.ok) {
+      sent++;
+    } else if (res.gone) {
+      await c.env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(sub.id).run();
+      removed++;
+    } else {
+      failed++;
+      lastError = res.error || `HTTP ${res.status}`;
+    }
+  }
+
+  return c.json({ ok: sent > 0, sent, failed, removed, last_error: lastError || undefined });
+});
+
+async function processScheduledReminderPushes(env: Env) {
+  const vapid = getVapidConfig(env);
+  if (!vapid) return;
+
+  const { date: today, time: nowHHMM } = getNowBrasiliaDateTime();
+  const { results: dueReminders } = await env.DB.prepare(
+    `SELECT r.id, r.user_id, r.title, r.date, r.time, r.amount_cents, c.name AS category_name
+     FROM reminders r
+     LEFT JOIN categories c ON c.id = r.category_id AND c.user_id = r.user_id
+     WHERE r.is_completed = 0
+       AND r.notify = 1
+       AND r.notified_at IS NULL
+       AND r.date = ?
+       AND COALESCE(NULLIF(r.time, ''), '09:00') <= ?
+     LIMIT 50`,
+  )
+    .bind(today, nowHHMM)
+    .all<{
+      id: number;
+      user_id: number;
+      title: string;
+      date: string;
+      time: string | null;
+      amount_cents: number | null;
+      category_name: string | null;
+    }>();
+
+  if (dueReminders.length === 0) return;
+
+  const subsCache = new Map<number, { id: number; endpoint: string; p256dh: string; auth: string }[]>();
+
+  for (const r of dueReminders) {
+    let subs = subsCache.get(r.user_id);
+    if (!subs) {
+      const q = await env.DB.prepare(
+        'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?',
+      )
+        .bind(r.user_id)
+        .all<{ id: number; endpoint: string; p256dh: string; auth: string }>();
+      subs = q.results;
+      subsCache.set(r.user_id, subs);
+    }
+    if (subs.length === 0) continue;
+
+    const amountPart =
+      r.amount_cents && r.amount_cents > 0
+        ? `R$ ${(r.amount_cents / 100).toFixed(2).replace('.', ',')} • `
+        : '';
+    const timePart = r.time || '09:00';
+    const bodyText = `${amountPart}Horário: ${timePart}${r.category_name ? ` • ${r.category_name}` : ''} • Capi Finance`;
+
+    let anySent = false;
+    for (const sub of subs) {
+      const res = await sendWebPush(
+        sub,
+        {
+          title: `⏰ Lembrete: ${r.title}`,
+          body: bodyText,
+          url: '/calendario',
+          tag: `reminder-${r.id}`,
+        },
+        vapid,
+      );
+      if (res.ok) {
+        anySent = true;
+      } else if (res.gone) {
+        await env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?').bind(sub.id).run();
+      }
+    }
+
+    if (anySent) {
+      await env.DB.prepare("UPDATE reminders SET notified_at = datetime('now') WHERE id = ?")
+        .bind(r.id)
+        .run();
+    }
+  }
+}
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(processScheduledReminderPushes(env));
+  },
+};

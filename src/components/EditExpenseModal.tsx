@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api, type Category, type Expense, type AccountId, type PaymentMethod, ACCOUNT_DEFINITIONS } from '../api';
-import { formatBRL, formatCurrencyInput, parseBRL } from '../format';
+import { formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
 import { useToast } from '../context';
 import { CustomSelect, Modal } from './ui';
 
@@ -37,6 +37,9 @@ function EditExpenseForm({
   const [amount, setAmount] = useState((expense.amount_cents / 100).toFixed(2).replace('.', ','));
   const [categoryId, setCategoryId] = useState<number>(expense.category_id);
   const [spentOn, setSpentOn] = useState(expense.spent_on);
+  const [referenceMonth, setReferenceMonth] = useState(
+    expense.reference_month || expense.spent_on.slice(0, 7),
+  );
   const [accountId, setAccountId] = useState<AccountId>(expense.account_id || 'nubank');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(expense.payment_method || 'debit');
   const [description, setDescription] = useState(expense.description || '');
@@ -69,6 +72,7 @@ function EditExpenseForm({
           amount_cents: cents,
           category_id: categoryId,
           spent_on: spentOn,
+          reference_month: referenceMonth,
           account_id: accountId,
           payment_method: paymentMethod,
           description: description.trim(),
@@ -138,7 +142,7 @@ function EditExpenseForm({
             </div>
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
-                Data
+                Data Real
               </label>
               <input
                 type="date"
@@ -149,6 +153,51 @@ function EditExpenseForm({
               />
             </div>
           </div>
+
+          {/* Mês de Referência (Orçamento / Categorias) */}
+          {(() => {
+            const baseYM = spentOn ? spentOn.slice(0, 7) : referenceMonth;
+            const nextYM = shiftMonth(baseYM, 1);
+            return (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                    Mês de Referência (Orçamento / Categorias)
+                  </label>
+                  <input
+                    type="month"
+                    value={referenceMonth}
+                    onChange={(e) => e.target.value && setReferenceMonth(e.target.value)}
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none focus:border-emerald-500/60"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReferenceMonth(baseYM)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold capitalize transition ${
+                      referenceMonth === baseYM
+                        ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Mês da data • {monthLabel(baseYM)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReferenceMonth(nextYM)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold capitalize transition ${
+                      referenceMonth === nextYM
+                        ? 'border-purple-500/60 bg-purple-500/20 text-purple-300'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Próximo mês • {monthLabel(nextYM)}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Categoria */}
           <div>

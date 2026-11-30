@@ -183,6 +183,7 @@ export type Expense = {
   title: string;
   description: string;
   spent_on: string;
+  reference_month?: string;
   account_id: AccountId;
   payment_method: PaymentMethod;
   installment_current: number;
@@ -299,6 +300,7 @@ export type Inflow = {
   amount_cents: number;
   description: string;
   received_on: string;
+  reference_month?: string;
   created_at: string;
 };
 

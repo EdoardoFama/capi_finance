@@ -1,8 +1,29 @@
 import { formatBRL } from './format';
-import type { DashboardCategory, Reminder } from './api';
+import { api, type DashboardCategory, type Reminder } from './api';
 
 export function isNotificationSupported(): boolean {
   return typeof window !== 'undefined' && 'Notification' in window;
+}
+
+export function isWebPushSupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    'serviceWorker' in navigator &&
+    'PushManager' in window &&
+    'Notification' in window
+  );
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
 }
 
 export async function requestNotificationPermission(): Promise<boolean> {
@@ -17,12 +38,26 @@ export async function requestNotificationPermission(): Promise<boolean> {
 
 export function sendLocalNotification(title: string, options?: NotificationOptions) {
   if (!isNotificationSupported() || Notification.permission !== 'granted') return;
+  const payload: NotificationOptions = {
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    ...options,
+  };
+  // Chrome Android exige ServiceWorkerRegistration.showNotification (new Notification lança Illegal constructor)
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.ready
+      .then((reg) => reg.showNotification(title, payload))
+      .catch(() => {
+        try {
+          new Notification(title, payload);
+        } catch (err) {
+          console.error('Erro ao disparar notificação:', err);
+        }
+      });
+    return;
+  }
   try {
-    const n = new Notification(title, {
-      icon: '/logo.png',
-      badge: '/logo.png',
-      ...options,
-    });
+    const n = new Notification(title, payload);
     n.onclick = () => {
       window.focus();
       n.close();
@@ -30,6 +65,83 @@ export function sendLocalNotification(title: string, options?: NotificationOptio
   } catch (err) {
     console.error('Erro ao disparar notificação:', err);
   }
+}
+
+export async function subscribeToWebPush(): Promise<{ ok: boolean; error?: string }> {
+  if (!isWebPushSupported()) {
+    return { ok: false, error: 'Este navegador não suporta Web Push (no iOS, instale pela Tela de Início).' };
+  }
+  if (Notification.permission !== 'granted') {
+    return { ok: false, error: 'Permissão de notificações não concedida.' };
+  }
+  try {
+    const reg = await navigator.serviceWorker
+      .register('/sw.js')
+      .then(() => navigator.serviceWorker.ready);
+
+    const { public_key, enabled } = await api<{ public_key: string | null; enabled: boolean }>(
+      '/push/vapid-public-key',
+    );
+    if (!enabled || !public_key) {
+      return { ok: false, error: 'Web Push indisponível no servidor.' };
+    }
+
+    const expectedKey = urlBase64ToUint8Array(public_key);
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options?.applicationServerKey) {
+      const currentKey = new Uint8Array(sub.options.applicationServerKey);
+      const mismatch =
+        currentKey.length !== expectedKey.length ||
+        currentKey.some((b, idx) => b !== expectedKey[idx]);
+      if (mismatch) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
+    }
+
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: expectedKey,
+      });
+    }
+
+    const json = sub.toJSON();
+    if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) {
+      return { ok: false, error: 'Falha ao obter chaves da assinatura Push do dispositivo.' };
+    }
+
+    await api('/push/subscribe', {
+      method: 'POST',
+      body: {
+        endpoint: json.endpoint,
+        keys: {
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+        },
+      },
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || 'Erro ao registrar Web Push' };
+  }
+}
+
+export async function getWebPushStatus(): Promise<{
+  subscribed: boolean;
+  count: number;
+  vapid_enabled: boolean;
+}> {
+  return api('/push/status');
+}
+
+export async function sendTestWebPush(): Promise<{
+  ok: boolean;
+  sent: number;
+  failed: number;
+  last_error?: string;
+}> {
+  return api('/push/test', { method: 'POST' });
 }
 
 /** Agenda notificações no navegador para lembretes de hoje que ainda não venceram */

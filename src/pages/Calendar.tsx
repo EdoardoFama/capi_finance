@@ -24,10 +24,13 @@ import {
 } from '../components/ui';
 import {
   buildGoogleCalendarUrl,
+  getWebPushStatus,
   isNotificationSupported,
   requestNotificationPermission,
   scheduleRemindersNotifications,
   sendLocalNotification,
+  sendTestWebPush,
+  subscribeToWebPush,
 } from '../notifications';
 
 type CalendarDay =
@@ -126,10 +129,13 @@ export default function CalendarPage() {
   const [remMonths, setRemMonths] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
 
-  // Status de permissão de notificação
+  // Status de permissão de notificação e Web Push
   const [hasNotifPermission, setHasNotifPermission] = useState<boolean>(() => {
     return isNotificationSupported() && Notification.permission === 'granted';
   });
+  const [pushSubscribed, setPushSubscribed] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
 
   // Item 35: Alternador entre Grade Mensal e Modo Lista / Agenda
   const [viewMode, setViewMode] = useState<'grid' | 'agenda'>('grid');
@@ -165,18 +171,80 @@ export default function CalendarPage() {
     loadData();
   }, [loadData]);
 
-  // Solicita permissão de notificação
+  // Verifica status Push e sincroniza assinatura silenciosamente se permissão já concedida
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const status = await getWebPushStatus();
+        if (!active) return;
+        setPushSubscribed(status.subscribed);
+        if (isNotificationSupported() && Notification.permission === 'granted') {
+          const res = await subscribeToWebPush();
+          if (active && res.ok) setPushSubscribed(true);
+        }
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Solicita permissão de notificação e registra Web Push neste dispositivo
   async function handleEnableNotifications() {
-    const granted = await requestNotificationPermission();
-    setHasNotifPermission(granted);
-    if (granted) {
-      toast('Notificações ativadas com sucesso! 🔔');
-      sendLocalNotification('Capi Finance', {
-        body: 'Notificações de lembretes configuradas com sucesso!',
-      });
+    setPushBusy(true);
+    try {
+      const granted = await requestNotificationPermission();
+      setHasNotifPermission(granted);
+      if (!granted) {
+        toast('Permissão de notificações não concedida no navegador.', 'error');
+        return;
+      }
       scheduleRemindersNotifications(reminders);
-    } else {
-      toast('Permissão de notificações não concedida no navegador.', 'error');
+      const subRes = await subscribeToWebPush();
+      if (subRes.ok) {
+        setPushSubscribed(true);
+        const testRes = await sendTestWebPush().catch(() => ({ ok: false, sent: 0, failed: 1 }));
+        if (testRes.ok) {
+          toast('Notificações Push ativadas! Elas chegarão mesmo com o app fechado 🔔');
+        } else {
+          toast('Push registrado! Lembretes da agenda serão enviados no horário 🔔');
+          sendLocalNotification('Capi Finance', {
+            body: 'Notificações de lembretes configuradas com sucesso!',
+          });
+        }
+      } else {
+        toast(
+          subRes.error || 'Instale o app na Tela de Início para receber Push com o app fechado.',
+          'error',
+        );
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleTestPush() {
+    setTestingPush(true);
+    try {
+      if (!pushSubscribed) {
+        const subRes = await subscribeToWebPush();
+        if (!subRes.ok) {
+          toast(subRes.error || 'Falha ao sincronizar dispositivo.', 'error');
+          return;
+        }
+        setPushSubscribed(true);
+      }
+      const res = await sendTestWebPush();
+      if (res.ok) {
+        toast('Notificação de teste enviada para sua barra! 🔔');
+      } else {
+        toast(res.last_error || 'Falha ao enviar notificação de teste.', 'error');
+      }
+    } catch (err) {
+      toast((err as Error).message || 'Erro ao testar Push', 'error');
+    } finally {
+      setTestingPush(false);
     }
   }
 
@@ -475,23 +543,45 @@ export default function CalendarPage() {
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={handleEnableNotifications}
-            className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-bold transition active:scale-95 border ${
-              hasNotifPermission
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 shadow-sm shadow-amber-500/20'
-            }`}
-            title={
-              hasNotifPermission
-                ? 'Notificações de lembretes ativas no navegador'
-                : 'Clique para permitir notificações de vencimentos no horário'
-            }
-          >
-            <span>{hasNotifPermission ? '🔔' : '🔕'}</span>
-            <span>{hasNotifPermission ? 'Notificações Ativas' : 'Ativar Notificações'}</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pushBusy}
+              onClick={handleEnableNotifications}
+              className={`inline-flex items-center gap-1.5 rounded-2xl px-3 py-2 text-xs font-bold transition active:scale-95 border disabled:opacity-60 ${
+                hasNotifPermission && pushSubscribed
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  : 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 shadow-sm shadow-amber-500/20'
+              }`}
+              title={
+                hasNotifPermission && pushSubscribed
+                  ? 'Notificações Push ativas neste dispositivo (chegam mesmo com app fechado)'
+                  : 'Clique para ativar notificações Push na barra do celular'
+              }
+            >
+              <span>{hasNotifPermission && pushSubscribed ? '🔔' : '🔕'}</span>
+              <span>
+                {pushBusy
+                  ? 'Ativando…'
+                  : hasNotifPermission && pushSubscribed
+                  ? 'Push Ativo'
+                  : hasNotifPermission
+                  ? 'Sincronizar Push'
+                  : 'Ativar Notificações'}
+              </span>
+            </button>
+            {hasNotifPermission && pushSubscribed && (
+              <button
+                type="button"
+                disabled={testingPush}
+                onClick={handleTestPush}
+                className="rounded-2xl border border-emerald-500/30 bg-zinc-900 px-2.5 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/15 transition disabled:opacity-60"
+                title="Enviar uma notificação Push de teste para a barra do celular agora"
+              >
+                {testingPush ? '…' : 'Testar'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

@@ -33,6 +33,7 @@ import {
 } from '../components/ui';
 import { exportCsv, exportPdf, fetchExportData } from '../export';
 import EditExpenseModal from '../components/EditExpenseModal';
+import EditInflowModal from '../components/EditInflowModal';
 import DistributionChart from '../components/DistributionChart';
 import MonthlyAnalyticsView from '../components/MonthlyAnalyticsView';
 
@@ -112,21 +113,25 @@ export default function History() {
   const [search, setSearch] = useState<string>(searchParams.get('busca') || '');
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [editingInflow, setEditingInflow] = useState<Inflow | null>(null);
 
-  // Sincroniza mês caso usuário selecione data de outro mês
+  // Sincroniza mês caso usuário selecione data de outro mês (exceto quando há lançamentos daquela data no mês atual por referência)
   function handleDateChange(newDate: string) {
     setSelectedDate(newDate);
     if (newDate && newDate.slice(0, 7) !== month) {
-      setMonth(newDate.slice(0, 7));
+      const existsInCurrentMonth =
+        (expenses ?? []).some((e) => e.spent_on === newDate) ||
+        (inflows ?? []).some((i) => i.received_on === newDate);
+      if (!existsInCurrentMonth) {
+        setMonth(newDate.slice(0, 7));
+      }
     }
   }
 
-  // Limpa filtro de dia caso o usuário navegue para outro mês via seletor
+  // Limpa filtro de dia apenas quando o usuário navega para outro mês via seletor
   useEffect(() => {
-    if (selectedDate && selectedDate.slice(0, 7) !== month) {
-      setSelectedDate('');
-    }
-  }, [month, selectedDate]);
+    setSelectedDate('');
+  }, [month]);
 
   // Ações em Lote (Itens 42 e 43)
   const [batchMode, setBatchMode] = useState(false);
@@ -1074,12 +1079,25 @@ export default function History() {
                             >
                               {accInfo?.name ?? inf.account_id}
                             </span>
+                            {inf.reference_month && inf.reference_month !== inf.received_on.slice(0, 7) && (
+                              <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 capitalize">
+                                📅 Data {inf.received_on.slice(8, 10)}/{inf.received_on.slice(5, 7)} • Ref {monthLabel(inf.reference_month)}
+                              </span>
+                            )}
                           </div>
                           <p className="text-xs text-zinc-500 mt-0.5">Crédito em conta</p>
                         </div>
                         <span className="font-extrabold text-sm sm:text-base tabular-nums text-emerald-400">
                           +{formatBRL(inf.amount_cents)}
                         </span>
+                        <button
+                          onClick={() => setEditingInflow(inf)}
+                          className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 transition"
+                          title="Editar entrada"
+                          aria-label="Editar entrada"
+                        >
+                          <IconEdit className="h-4 w-4" />
+                        </button>
                         <button
                           onClick={() => removeInflow(inf)}
                           className="rounded-lg p-1.5 text-zinc-600 hover:bg-red-500/10 hover:text-red-400 transition"
@@ -1198,6 +1216,11 @@ export default function History() {
                               ? 'Pluxe Ref.'
                               : exp.account_id.toUpperCase()}
                           </span>
+                          {exp.reference_month && exp.reference_month !== exp.spent_on.slice(0, 7) && (
+                            <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 capitalize">
+                              📅 Compra {exp.spent_on.slice(8, 10)}/{exp.spent_on.slice(5, 7)} • Ref {monthLabel(exp.reference_month)}
+                            </span>
+                          )}
                           {/* Item 44: Tags */}
                           {!isSimple &&
                             exp.tags &&
@@ -1258,6 +1281,13 @@ export default function History() {
         categories={categories}
         isOpen={Boolean(editingExpense)}
         onClose={() => setEditingExpense(null)}
+        onSaved={load}
+      />
+      <EditInflowModal
+        inflow={editingInflow}
+        accounts={userAccounts}
+        isOpen={Boolean(editingInflow)}
+        onClose={() => setEditingInflow(null)}
         onSaved={load}
       />
     </div>

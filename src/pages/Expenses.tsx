@@ -13,7 +13,7 @@ import {
   ACCOUNT_DEFINITIONS,
 } from '../api';
 import { useMonth, useToast, useConfirm, useConfirmChoice, useViewMode } from '../context';
-import { dayLabel, formatBRL, formatCurrencyInput, parseBRL, percent, todayISO } from '../format';
+import { dayLabel, formatBRL, formatCurrencyInput, monthLabel, parseBRL, percent, shiftMonth, todayISO } from '../format';
 import {
   Card,
   CollapseButton,
@@ -30,6 +30,7 @@ import {
   useCollapsible,
 } from '../components/ui';
 import EditExpenseModal from '../components/EditExpenseModal';
+import EditInflowModal from '../components/EditInflowModal';
 
 type EntryType = 'expense' | 'inflow';
 
@@ -59,6 +60,7 @@ export default function Expenses() {
   const [expenses, setExpenses] = useState<Expense[] | null>(null);
   const [inflows, setInflows] = useState<Inflow[] | null>(null);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [editingInflow, setEditingInflow] = useState<Inflow | null>(null);
 
   // Estados do Formulário de Saída
   const [amount, setAmount] = useState(params.get('valor') || '');
@@ -69,6 +71,7 @@ export default function Expenses() {
   const [description, setDescription] = useState('');
   const [tags, setTags] = useState('');
   const [date, setDate] = useState(params.get('data') || todayISO());
+  const [expenseRefMode, setExpenseRefMode] = useState<'current' | 'next'>('current');
   const [accountId, setAccountId] = useState<string>(params.get('conta') || '');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('debit');
   const [installments, setInstallments] = useState(1);
@@ -80,6 +83,7 @@ export default function Expenses() {
   const [inflowAccountId, setInflowAccountId] = useState<string>(params.get('conta') || '');
   const [inflowDescription, setInflowDescription] = useState('');
   const [inflowDate, setInflowDate] = useState(todayISO);
+  const [inflowRefMode, setInflowRefMode] = useState<'current' | 'next'>('current');
   const [inflowBusy, setInflowBusy] = useState(false);
 
   // Filtro da lista de lançamentos
@@ -167,6 +171,13 @@ export default function Expenses() {
     }
   }
 
+  const expenseBaseMonth = date.slice(0, 7);
+  const expenseRefMonth =
+    expenseRefMode === 'next' ? shiftMonth(expenseBaseMonth, 1) : expenseBaseMonth;
+  const inflowBaseMonth = inflowDate.slice(0, 7);
+  const inflowRefMonth =
+    inflowRefMode === 'next' ? shiftMonth(inflowBaseMonth, 1) : inflowBaseMonth;
+
   // Submissão de Saída
   async function submitExpense(e: FormEvent) {
     e.preventDefault();
@@ -183,6 +194,7 @@ export default function Expenses() {
       description: description.trim(),
       tags: tags.trim(),
       spent_on: date,
+      reference_month: expenseRefMonth,
       account_id: accountId,
       payment_method: paymentMethod,
       installments: accountId === 'nubank' && paymentMethod === 'credit' ? installments : 1,
@@ -212,12 +224,13 @@ export default function Expenses() {
       setTitle('');
       setDescription('');
       setTags('');
+      setExpenseRefMode('current');
       if (accountId === 'nubank') {
         setPaymentMethod('debit');
       }
       setInstallments(1);
 
-      if (date.slice(0, 7) !== month) setMonth(date.slice(0, 7));
+      if (expenseRefMonth !== month) setMonth(expenseRefMonth);
       else await load();
     } catch (err) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -246,6 +259,7 @@ export default function Expenses() {
           account_id: inflowAccountId,
           description: inflowDescription.trim(),
           received_on: inflowDate,
+          reference_month: inflowRefMonth,
         },
       });
       playSuccessSound('coin');
@@ -255,8 +269,9 @@ export default function Expenses() {
 
       setInflowAmount('');
       setInflowDescription('');
+      setInflowRefMode('current');
 
-      if (inflowDate.slice(0, 7) !== month) setMonth(inflowDate.slice(0, 7));
+      if (inflowRefMonth !== month) setMonth(inflowRefMonth);
       else await load();
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -520,18 +535,56 @@ export default function Expenses() {
               </div>
             </div>
 
-            {/* 4. Data do Recebimento */}
-            <div>
-              <label className="mb-1 block text-xs font-bold tracking-wider text-zinc-400 uppercase">
-                Data do Recebimento
-              </label>
-              <Input
-                type="date"
-                value={inflowDate}
-                onChange={(e) => setInflowDate(e.target.value)}
-                required
-                className="sm:w-52"
-              />
+            {/* 4. Data do Recebimento e Mês de Referência */}
+            <div className="grid gap-3 sm:grid-cols-[auto_1fr] items-start">
+              <div>
+                <label className="mb-1 block text-xs font-bold tracking-wider text-zinc-400 uppercase">
+                  Data do Recebimento
+                </label>
+                <Input
+                  type="date"
+                  value={inflowDate}
+                  onChange={(e) => setInflowDate(e.target.value)}
+                  required
+                  className="sm:w-48"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold tracking-wider text-zinc-400 uppercase">
+                  Contabilizar no Mês (Referência)
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setInflowRefMode('current')}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold capitalize transition ${
+                      inflowRefMode === 'current'
+                        ? 'border-emerald-500/70 bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/40'
+                        : 'border-white/[0.08] bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Mês atual • {monthLabel(inflowBaseMonth)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInflowRefMode('next')}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold capitalize transition ${
+                      inflowRefMode === 'next'
+                        ? 'border-purple-500/70 bg-purple-500/20 text-purple-200 ring-1 ring-purple-500/40'
+                        : 'border-white/[0.08] bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Próximo mês • {monthLabel(shiftMonth(inflowBaseMonth, 1))}
+                  </button>
+                </div>
+                {inflowRefMode === 'next' && (
+                  <p className="mt-1.5 text-[11px] text-purple-300">
+                    A data real será mantida, mas o valor contabilizará nas metas e extrato de{' '}
+                    <strong className="capitalize">{monthLabel(inflowRefMonth)}</strong>.
+                  </p>
+                )}
+              </div>
             </div>
 
             {/* Botão de Envio de Entrada */}
@@ -929,6 +982,43 @@ export default function Expenses() {
                 </div>
               </div>
 
+              {/* Contabilizar no Mês (Referência) */}
+              <div className="rounded-2xl border border-white/[0.07] bg-zinc-900/50 p-3 space-y-2">
+                <label className="block text-[11px] font-bold tracking-wider text-zinc-400 uppercase">
+                  Contabilizar nas Categorias e Extrato de
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpenseRefMode('current')}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold capitalize transition ${
+                      expenseRefMode === 'current'
+                        ? 'border-emerald-500/70 bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/40'
+                        : 'border-white/[0.07] bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Mês atual • {monthLabel(expenseBaseMonth)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpenseRefMode('next')}
+                    className={`rounded-xl border px-3 py-2 text-xs font-bold capitalize transition ${
+                      expenseRefMode === 'next'
+                        ? 'border-purple-500/70 bg-purple-500/20 text-purple-200 ring-1 ring-purple-500/40'
+                        : 'border-white/[0.07] bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    Próximo mês • {monthLabel(shiftMonth(expenseBaseMonth, 1))}
+                  </button>
+                </div>
+                {expenseRefMode === 'next' && (
+                  <p className="text-[11px] text-purple-300">
+                    A data real da compra será mantida, mas o gasto entrará nas categorias e extrato de{' '}
+                    <strong className="capitalize">{monthLabel(expenseRefMonth)}</strong>.
+                  </p>
+                )}
+              </div>
+
               {/* Item 44: Tags Opcionais */}
               {!isSimple && (
                 <div>
@@ -1133,12 +1223,25 @@ export default function Expenses() {
                               >
                                 {accInfo?.name ?? inf.account_id}
                               </span>
+                              {inf.reference_month && inf.reference_month !== inf.received_on.slice(0, 7) && (
+                                <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 capitalize">
+                                  Ref: {monthLabel(inf.reference_month)}
+                                </span>
+                              )}
                             </div>
                             <p className="text-xs text-zinc-500 mt-0.5">Crédito em conta</p>
                           </div>
                           <span className="font-extrabold text-sm sm:text-base tabular-nums text-emerald-400">
                             +{formatBRL(inf.amount_cents)}
                           </span>
+                          <button
+                            onClick={() => setEditingInflow(inf)}
+                            className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 transition"
+                            aria-label="Editar entrada"
+                            title="Editar entrada"
+                          >
+                            <IconEdit className="h-4 w-4" />
+                          </button>
                           <button
                             onClick={() => removeInflow(inf)}
                             className="rounded-lg p-1.5 text-zinc-600 hover:bg-red-500/10 hover:text-red-400 transition"
@@ -1193,6 +1296,11 @@ export default function Expenses() {
                                 ? 'Pluxe Ref.'
                                 : 'Alelo'}
                             </span>
+                            {exp.reference_month && exp.reference_month !== exp.spent_on.slice(0, 7) && (
+                              <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 capitalize">
+                                Ref: {monthLabel(exp.reference_month)}
+                              </span>
+                            )}
                           </div>
                           {exp.description && (
                             <p className="truncate text-xs text-zinc-400 mt-0.5">{exp.description}</p>
@@ -1235,6 +1343,19 @@ export default function Expenses() {
         categories={dash?.categories ?? []}
         isOpen={Boolean(editingExpense)}
         onClose={() => setEditingExpense(null)}
+        onSaved={load}
+      />
+      <EditInflowModal
+        inflow={editingInflow}
+        accounts={accountsList.map((a, idx) => ({
+          id: idx + 1,
+          slug: a.id,
+          name: a.name,
+          color: a.color,
+          sort_order: idx,
+        }))}
+        isOpen={Boolean(editingInflow)}
+        onClose={() => setEditingInflow(null)}
         onSaved={load}
       />
     </div>
