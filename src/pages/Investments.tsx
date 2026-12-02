@@ -1,8 +1,34 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { api, type InvestmentAccount, type InvestmentSnapshot, type InvestmentsData, type RedeemResult, type UserAccount } from '../api';
-import { useToast, useConfirm, useViewMode } from '../context';
-import { centsToInput, formatBRL, formatCurrencyInput, parseBRL, shiftMonth, todayISO } from '../format';
-import { Card, CollapseButton, CustomSelect, IconArrowDownLeft, IconEdit, IconPlus, IconTrash, Modal, PageTitle, Spinner, useCollapsible } from '../components/ui';
+import { Link } from 'react-router';
+import {
+  api,
+  deleteInvestmentWithdrawal,
+  getCategoryIcon,
+  linkInvestmentCategory,
+  type InvestmentAccount,
+  type InvestmentSnapshot,
+  type InvestmentWithdrawal,
+  type InvestmentsData,
+  type RedeemResult,
+  type UserAccount,
+} from '../api';
+import { useMonth, useToast, useConfirm, useViewMode } from '../context';
+import { centsToInput, dayLabel, formatBRL, formatCurrencyInput, monthLabel, parseBRL, shiftMonth, todayISO } from '../format';
+import {
+  Card,
+  CollapseButton,
+  CustomSelect,
+  IconArrowDownLeft,
+  IconEdit,
+  IconPlus,
+  IconTrash,
+  IconTrendingUp,
+  Modal,
+  MonthPicker,
+  PageTitle,
+  Spinner,
+  useCollapsible,
+} from '../components/ui';
 import DistributionChart from '../components/DistributionChart';
 
 const MONTH_NAMES = [
@@ -17,12 +43,17 @@ function formatMonthHeader(ym: string) {
 }
 
 export default function Investments() {
+  const { month } = useMonth();
   const { isSimple } = useViewMode();
   const toast = useToast();
   const confirm = useConfirm();
   const [data, setData] = useState<InvestmentsData | null>(null);
   const [userAccounts, setUserAccounts] = useState<UserAccount[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Dois meios distintos: 'valuation' (Atualização de Valor) e 'withdrawals' (Saques por Carteira)
+  const [activeTab, setActiveTab] = useState<'valuation' | 'withdrawals'>('valuation');
+  const [withdrawalWalletFilter, setWithdrawalWalletFilter] = useState<string>('all');
 
   const summaryCollapse = useCollapsible('invest_summary', true);
   const tableCollapse = useCollapsible('invest_table', true);
@@ -37,6 +68,7 @@ export default function Investments() {
   const [isAddAccountOpen, setIsAddAccountOpen] = useState(false);
   const [newAccountName, setNewAccountName] = useState('');
   const [newAccountColor, setNewAccountColor] = useState('#10b981');
+  const [newAccountInitial, setNewAccountInitial] = useState('');
 
   // Modal de Edição de Corretora
   const [isEditAccountOpen, setIsEditAccountOpen] = useState(false);
@@ -50,7 +82,12 @@ export default function Investments() {
   const [redeemDestAccount, setRedeemDestAccount] = useState<string>('');
   const [redeemAmount, setRedeemAmount] = useState('');
   const [redeemDate, setRedeemDate] = useState(todayISO());
+  const [redeemNote, setRedeemNote] = useState('');
   const [redeeming, setRedeeming] = useState(false);
+
+  // Modal de Vínculo com Categoria
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [linkingCat, setLinkingCat] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -75,10 +112,12 @@ export default function Investments() {
     if (!data) return [];
     const set = new Set<string>();
     data.snapshots.forEach((s) => set.add(s.month));
+    (data.withdrawals ?? []).forEach((w) => set.add(w.month));
     const nowMonth = new Date().toISOString().slice(0, 7);
     set.add(nowMonth);
+    if (month) set.add(month);
     return Array.from(set).sort();
-  }, [data]);
+  }, [data, month]);
 
   const snapshotMap = useMemo(() => {
     const map = new Map<string, InvestmentSnapshot>();
@@ -88,29 +127,20 @@ export default function Investments() {
     return map;
   }, [data]);
 
-  // Saldo mais recente registrado de uma conta
-  const getAccountLatestBalance = useCallback(
-    (accountId: number): number => {
-      if (!data) return 0;
-      const pastSnaps = data.snapshots
-        .filter((s) => s.account_id === accountId)
-        .sort((a, b) => b.month.localeCompare(a.month));
-      return pastSnaps[0]?.balance_cents ?? 0;
-    },
-    [data],
-  );
-
-  // Snapshot mais recente registrado de uma conta
-  const getAccountLatestSnapshot = useCallback(
-    (accountId: number): InvestmentSnapshot | undefined => {
-      if (!data) return undefined;
-      const pastSnaps = data.snapshots
-        .filter((s) => s.account_id === accountId)
-        .sort((a, b) => b.month.localeCompare(a.month));
-      return pastSnaps[0];
-    },
-    [data],
-  );
+  // Mapa de saques por (account_id, month) e total histórico por account_id
+  const withdrawalsByAccountMonth = useMemo(() => {
+    const byAccMonth = new Map<string, number>();
+    const totalByAcc = new Map<number, { amount_cents: number; count: number }>();
+    for (const w of data?.withdrawals ?? []) {
+      const key = `${w.account_id}_${w.month}`;
+      byAccMonth.set(key, (byAccMonth.get(key) ?? 0) + w.amount_cents);
+      const prev = totalByAcc.get(w.account_id) ?? { amount_cents: 0, count: 0 };
+      prev.amount_cents += w.amount_cents;
+      prev.count += 1;
+      totalByAcc.set(w.account_id, prev);
+    }
+    return { byAccMonth, totalByAcc };
+  }, [data]);
 
   // Saldo anterior a um mês de referência
   const getPreviousBalance = useCallback(
@@ -124,50 +154,76 @@ export default function Investments() {
     [data],
   );
 
+  // Saldo íntegro efetivo de uma conta em determinado mês (herda do anterior caso ainda não tenha snapshot no mês)
+  const getAccountBalanceAtMonth = useCallback(
+    (accountId: number, m: string): number => {
+      const snap = snapshotMap.get(`${accountId}_${m}`);
+      if (snap) return snap.balance_cents;
+      return getPreviousBalance(accountId, m);
+    },
+    [snapshotMap, getPreviousBalance],
+  );
+
+  // Saldo íntegro mais recente registrado de uma conta
+  const getAccountLatestBalance = useCallback(
+    (accountId: number): number => {
+      if (!data) return 0;
+      const pastSnaps = data.snapshots
+        .filter((s) => s.account_id === accountId)
+        .sort((a, b) => b.month.localeCompare(a.month));
+      return pastSnaps[0]?.balance_cents ?? 0;
+    },
+    [data],
+  );
+
   const monthlySummaries = useMemo(() => {
     if (!data) return {};
     const summaries: Record<
       string,
-      { totalBalance: number; valorizacaoInvest: number; totalDelta: number; valorDiferenca: number }
+      {
+        totalBalance: number;
+        totalYield: number;
+        totalWithdrawn: number;
+        totalDelta: number;
+        netCategoryValue: number;
+      }
     > = {};
 
     for (let i = 0; i < months.length; i++) {
       const m = months[i];
       let totalBalance = 0;
-      let totalDelta = 0;
-      let valorizacaoInvest = 0;
+      let rawDeltaSum = 0;
+      let totalWithdrawn = 0;
 
       data.accounts.forEach((acc) => {
         const snap = snapshotMap.get(`${acc.id}_${m}`);
+        const wCents = withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${m}`) ?? 0;
+        totalWithdrawn += wCents;
+
         if (snap) {
           totalBalance += snap.balance_cents;
-          totalDelta += snap.delta_cents;
-          if (snap.delta_cents > 0) {
-            valorizacaoInvest += snap.delta_cents;
-          }
+          rawDeltaSum += snap.delta_cents;
+        } else {
+          totalBalance += getPreviousBalance(acc.id, m);
         }
       });
 
+      const totalYield = Math.max(0, rawDeltaSum + totalWithdrawn);
+      const netCategoryValue = Math.max(0, totalYield - totalWithdrawn);
+
       summaries[m] = {
         totalBalance,
-        valorizacaoInvest,
-        totalDelta,
-        valorDiferenca: totalDelta,
+        totalYield,
+        totalWithdrawn,
+        totalDelta: rawDeltaSum,
+        netCategoryValue,
       };
     }
     return summaries;
-  }, [data, months, snapshotMap]);
+  }, [data, months, snapshotMap, withdrawalsByAccountMonth, getPreviousBalance]);
 
-  // Encontra o último mês que possui saldo registrado (ou o último mês da lista)
-  const activeLatestMonth = useMemo(() => {
-    if (months.length === 0) return '';
-    for (let i = months.length - 1; i >= 0; i--) {
-      if ((monthlySummaries[months[i]]?.totalBalance ?? 0) > 0) {
-        return months[i];
-      }
-    }
-    return months[months.length - 1];
-  }, [months, monthlySummaries]);
+  // Mês de referência sincronizado com o seletor global
+  const referenceMonth = month || new Date().toISOString().slice(0, 7);
 
   function openMonthEditor(monthStr: string) {
     setTargetMonth(monthStr);
@@ -175,12 +231,9 @@ export default function Investments() {
 
     data?.accounts.forEach((acc) => {
       const snap = snapshotMap.get(`${acc.id}_${monthStr}`);
-      const prevBal = getPreviousBalance(acc.id, monthStr);
-
       if (snap) {
         balances[acc.id] = centsToInput(snap.balance_cents);
       } else {
-        // Se ainda não há snapshot para o mês, deixa em branco para facilitar a digitação direta do novo valor
         balances[acc.id] = '';
       }
     });
@@ -197,8 +250,9 @@ export default function Investments() {
       for (const acc of data.accounts) {
         const rawBal = formBalances[acc.id] || '';
         const prevBal = getPreviousBalance(acc.id, targetMonth);
-        const balCents = rawBal.trim() ? (parseBRL(rawBal) ?? 0) : prevBal;
-        // O próprio sistema calcula a variação com base no saldo anterior
+        const withdrawnInMonth = withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${targetMonth}`) ?? 0;
+        const defaultIntact = Math.max(0, prevBal - withdrawnInMonth);
+        const balCents = rawBal.trim() ? (parseBRL(rawBal) ?? 0) : defaultIntact;
         const autoDelta = balCents - prevBal;
 
         await api('/investments/snapshot', {
@@ -211,7 +265,7 @@ export default function Investments() {
           },
         });
       }
-      toast(`Investimentos de ${formatMonthHeader(targetMonth)} atualizados com sucesso!`);
+      toast(`Saldos íntegros de ${formatMonthHeader(targetMonth)} atualizados!`);
       setIsUpdateModalOpen(false);
       await load();
     } catch (err) {
@@ -230,9 +284,11 @@ export default function Investments() {
 
     setRedeemAccountId(initialAccId);
     setRedeemAmount('');
-    setRedeemDate(todayISO());
+    setRedeemNote('');
+    // Se o mês selecionado for o atual, usa hoje; senão usa dia 01 do mês selecionado
+    const nowIso = todayISO();
+    setRedeemDate(nowIso.startsWith(referenceMonth) ? nowIso : `${referenceMonth}-01`);
 
-    // Conta de destino padrão: 'nubank' se existir, ou a primeira do usuário
     const defaultDest =
       userAccounts.find((a) => a.slug === 'nubank')?.slug ??
       userAccounts[0]?.slug ??
@@ -247,16 +303,14 @@ export default function Investments() {
     if (!redeemAccountId) return;
     const amountCents = parseBRL(redeemAmount);
     if (!amountCents || amountCents <= 0) {
-      return toast('Informe um valor de resgate válido', 'error');
+      return toast('Informe um valor de saque válido', 'error');
     }
 
-    const currentBal = getAccountLatestBalance(redeemAccountId);
+    const opMonth = redeemDate.slice(0, 7);
+    const currentBal = getAccountBalanceAtMonth(redeemAccountId, opMonth) || getAccountLatestBalance(redeemAccountId);
     if (amountCents > currentBal) {
-      return toast(`O valor informado excede o saldo disponível (${formatBRL(currentBal)})`, 'error');
+      return toast(`O valor informado excede o valor íntegro disponível (${formatBRL(currentBal)})`, 'error');
     }
-
-    const targetSnap = getAccountLatestSnapshot(redeemAccountId);
-    const snapMonth = targetSnap?.month || activeLatestMonth || redeemDate.slice(0, 7);
 
     setRedeeming(true);
     try {
@@ -266,21 +320,65 @@ export default function Investments() {
           account_id: redeemAccountId,
           destination_account_id: redeemDestAccount || 'nubank',
           amount_cents: amountCents,
-          month: snapMonth,
-          snapshot_month: snapMonth,
+          month: opMonth,
           date: redeemDate,
+          note: redeemNote.trim(),
         },
       });
 
       const destName = userAccounts.find((a) => a.slug === redeemDestAccount)?.name ?? 'conta';
-      toast(`Resgate de ${formatBRL(res.redeemed_cents)} da ${res.account_name} creditado em ${destName}!`);
+      toast(
+        `Saque de ${formatBRL(res.redeemed_cents)} registrado! Novo valor íntegro de ${res.account_name}: ${formatBRL(res.new_balance_cents)} (creditado em ${destName}).`,
+      );
       setIsRedeemOpen(false);
       setRedeemAmount('');
+      setRedeemNote('');
       await load();
     } catch (err) {
       toast((err as Error).message, 'error');
     } finally {
       setRedeeming(false);
+    }
+  }
+
+  async function handleReverseWithdrawal(w: InvestmentWithdrawal) {
+    const ok = await confirm({
+      title: 'Estornar Saque de Investimento?',
+      message: `Deseja estornar o saque de ${formatBRL(w.amount_cents)} feito em ${w.account_name}?\n\nO valor íntegro da carteira será restaurado (+${formatBRL(w.amount_cents)}) e a entrada correspondente na conta de destino será removida.`,
+      confirmText: 'Estornar Saque',
+      cancelText: 'Cancelar',
+      variant: 'danger',
+    });
+    if (!ok) return;
+
+    try {
+      await deleteInvestmentWithdrawal(w.id);
+      toast(`Saque de ${formatBRL(w.amount_cents)} estornado! Valor íntegro restaurado em ${w.account_name}.`);
+      await load();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
+
+  async function handleSelectLinkedCategory(val: string) {
+    setLinkingCat(true);
+    try {
+      if (val === 'create_default') {
+        await linkInvestmentCategory({ create_default: true });
+        toast('Categoria INVESTIMENTOS vinculada com sucesso!');
+      } else if (val === 'none') {
+        await linkInvestmentCategory({ category_id: null });
+        toast('Vínculo com categoria desativado.');
+      } else {
+        await linkInvestmentCategory({ category_id: Number(val) });
+        toast('Categoria de investimento vinculada!');
+      }
+      setIsCategoryModalOpen(false);
+      await load();
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    } finally {
+      setLinkingCat(false);
     }
   }
 
@@ -314,7 +412,7 @@ export default function Investments() {
   async function handleDeleteAccount(accId: number, accName: string) {
     const ok = await confirm({
       title: 'Excluir Corretora?',
-      message: `Deseja realmente excluir a corretora "${accName}" e todo o histórico de saldos dela?\n\nEsta ação não poderá ser desfeita.`,
+      message: `Deseja realmente excluir a corretora "${accName}" e todo o histórico de saldos e saques dela?\n\nEsta ação não poderá ser desfeita.`,
       confirmText: 'Excluir Corretora',
       cancelText: 'Cancelar',
       variant: 'danger',
@@ -335,13 +433,19 @@ export default function Investments() {
     e.preventDefault();
     const name = newAccountName.trim().toUpperCase();
     if (!name) return toast('Informe o nome da conta', 'error');
+    const initialCents = newAccountInitial.trim() ? (parseBRL(newAccountInitial) ?? 0) : 0;
     try {
       await api('/investments/accounts', {
         method: 'POST',
-        body: { name, color: newAccountColor },
+        body: {
+          name,
+          color: newAccountColor,
+          ...(initialCents > 0 ? { initial_balance_cents: initialCents } : {}),
+        },
       });
       toast(`Corretora ${name} adicionada!`);
       setNewAccountName('');
+      setNewAccountInitial('');
       setIsAddAccountOpen(false);
       await load();
     } catch (err) {
@@ -349,17 +453,11 @@ export default function Investments() {
     }
   }
 
-  // Alocação por conta no mês ativo (carrega o saldo atual ou histórico mais recente de cada uma)
+  // Alocação por conta no mês de referência
   const portfolioDistribution = useMemo(() => {
     if (!data) return [];
     return data.accounts.map((acc) => {
-      let bal = 0;
-      const snap = snapshotMap.get(`${acc.id}_${activeLatestMonth}`);
-      if (snap) {
-        bal = snap.balance_cents;
-      } else {
-        bal = getPreviousBalance(acc.id, activeLatestMonth);
-      }
+      const bal = getAccountBalanceAtMonth(acc.id, referenceMonth);
       return {
         id: acc.id,
         name: acc.name,
@@ -370,23 +468,41 @@ export default function Investments() {
         onDelete: () => handleDeleteAccount(acc.id, acc.name),
       };
     });
-  }, [data, activeLatestMonth, snapshotMap, getPreviousBalance]);
+  }, [data, referenceMonth, getAccountBalanceAtMonth]);
+
+  const filteredWithdrawals = useMemo(() => {
+    const all = data?.withdrawals ?? [];
+    if (withdrawalWalletFilter === 'all') return all;
+    return all.filter((w) => String(w.account_id) === withdrawalWalletFilter);
+  }, [data, withdrawalWalletFilter]);
 
   if (loading || !data) return <Spinner />;
 
-  const latestSummary = monthlySummaries[activeLatestMonth];
+  const currentSummary = monthlySummaries[referenceMonth] ?? {
+    totalBalance: 0,
+    totalYield: 0,
+    totalWithdrawn: 0,
+    totalDelta: 0,
+    netCategoryValue: 0,
+  };
+
+  const redeemOpMonth = redeemDate ? redeemDate.slice(0, 7) : referenceMonth;
   const selectedRedeemAcc = data.accounts.find((a) => a.id === redeemAccountId);
-  const selectedRedeemBal = selectedRedeemAcc ? getAccountLatestBalance(selectedRedeemAcc.id) : 0;
+  const selectedRedeemBal = selectedRedeemAcc
+    ? getAccountBalanceAtMonth(selectedRedeemAcc.id, redeemOpMonth) || getAccountLatestBalance(selectedRedeemAcc.id)
+    : 0;
   const parsedRedeemCents = parseBRL(redeemAmount) ?? 0;
   const redeemRemainingCents = Math.max(0, selectedRedeemBal - parsedRedeemCents);
   const isRedeemOverLimit = parsedRedeemCents > selectedRedeemBal;
+  const linkedCat = data.linked_category;
 
   return (
     <div className="space-y-5">
+      {/* Cabeçalho */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <PageTitle
           title="Carteira de Investimentos"
-          subtitle="Evolução patrimonial, alocação por conta e rendimentos mensais"
+          subtitle={`Valorização patrimonial e controle separado de saques • ${monthLabel(referenceMonth)}`}
         />
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -397,12 +513,12 @@ export default function Investments() {
           </button>
           <button
             onClick={() => openRedeemModal()}
-            className="flex items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-bold text-amber-300 hover:bg-amber-500/20 transition active:scale-95"
+            className="flex items-center gap-1.5 rounded-xl border border-amber-500/35 bg-amber-500/15 px-3.5 py-2.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 transition active:scale-95"
           >
-            <IconArrowDownLeft className="h-4 w-4" /> Sacar / Resgatar
+            <IconArrowDownLeft className="h-4 w-4" /> Registrar Saque
           </button>
           <button
-            onClick={() => openMonthEditor(activeLatestMonth || new Date().toISOString().slice(0, 7))}
+            onClick={() => openMonthEditor(referenceMonth)}
             className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-400 px-4 py-2.5 text-xs font-extrabold text-black shadow-lg shadow-emerald-500/20 transition hover:brightness-110 active:scale-95"
           >
             <IconEdit className="h-4 w-4" /> Atualizar Saldos
@@ -410,7 +526,10 @@ export default function Investments() {
         </div>
       </div>
 
-      {/* Cards Executivos de Resumo */}
+      {/* Seletor de Mês Sincronizado */}
+      <MonthPicker />
+
+      {/* Cards Executivos de Resumo (4 Métricas Claras: Valor Íntegro, Valorização, Saques e Categoria) */}
       <div className="space-y-2">
         <div
           className="flex items-center justify-between cursor-pointer select-none group"
@@ -422,7 +541,7 @@ export default function Investments() {
               onToggle={summaryCollapse.toggle}
             />
             <h3 className="text-sm font-bold text-zinc-300 group-hover:text-white transition">
-              Métricas do Patrimônio
+              Resumo de {monthLabel(referenceMonth)}
             </h3>
           </div>
           <span className="text-xs text-zinc-500 font-medium">
@@ -431,53 +550,328 @@ export default function Investments() {
         </div>
 
         {summaryCollapse.isOpen && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* 1. Valor Íntegro Total */}
             <Card className="border-emerald-500/25 bg-gradient-to-br from-zinc-900/95 via-zinc-950 to-emerald-950/25">
               <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
-                Patrimônio Acumulado ({formatMonthHeader(activeLatestMonth)})
+                Valor Íntegro ({formatMonthHeader(referenceMonth)})
               </p>
-              <p className="mt-1 text-2xl sm:text-3xl font-black tracking-tight text-white tabular-nums">
-                {formatBRL(latestSummary?.totalBalance ?? 0)}
+              <p className="mt-1 text-2xl font-black tracking-tight text-white tabular-nums">
+                {formatBRL(currentSummary.totalBalance)}
               </p>
               <p className="mt-1 text-[11px] text-zinc-500">
-                Soma de {data.accounts.length} {data.accounts.length === 1 ? 'corretora cadastrada' : 'corretoras cadastradas'}
+                Patrimônio real já descontando saques
               </p>
             </Card>
 
+            {/* 2. Valorização Bruta no Mês */}
             <Card>
               <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
-                Rendimento Positivo no Mês
+                Valorizou no Mês
               </p>
-              <p
-                className={`mt-1 text-2xl sm:text-3xl font-black tracking-tight tabular-nums ${
-                  (latestSummary?.valorizacaoInvest ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                +{formatBRL(latestSummary?.valorizacaoInvest ?? 0)}
+              <p className="mt-1 text-2xl font-black tracking-tight text-emerald-400 tabular-nums">
+                +{formatBRL(currentSummary.totalYield)}
               </p>
-              <p className="mt-1 text-[11px] text-zinc-500">Ganhos calculados automaticamente</p>
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Crescimento / aportes antes dos saques
+              </p>
             </Card>
 
-            <Card>
-              <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
-                Variação Líquida do Mês
+            {/* 3. Saques Realizados no Mês */}
+            <Card
+              className={
+                currentSummary.totalWithdrawn > 0
+                  ? 'border-amber-500/30 bg-gradient-to-br from-zinc-950 to-amber-950/20 cursor-pointer hover:border-amber-500/50 transition'
+                  : ''
+              }
+            >
+              <div onClick={() => setActiveTab('withdrawals')}>
+                <p className="text-[11px] font-bold text-amber-300/90 uppercase tracking-wider">
+                  Saques no Mês
+                </p>
+                <p
+                  className={`mt-1 text-2xl font-black tracking-tight tabular-nums ${
+                    currentSummary.totalWithdrawn > 0 ? 'text-amber-300' : 'text-zinc-500'
+                  }`}
+                >
+                  {currentSummary.totalWithdrawn > 0 ? `-${formatBRL(currentSummary.totalWithdrawn)}` : formatBRL(0)}
+                </p>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  {currentSummary.totalWithdrawn > 0
+                    ? 'Toque para ver saques por carteira →'
+                    : 'Nenhum resgate neste mês'}
+                </p>
+              </div>
+            </Card>
+
+            {/* 4. Valor Atribuído à Categoria de Investimento (Valorizou - Sacou) */}
+            <Card className="border-blue-500/25 bg-gradient-to-br from-zinc-950 to-blue-950/20">
+              <div className="flex items-start justify-between gap-2">
+                <p className="text-[11px] font-bold text-blue-300 uppercase tracking-wider">
+                  Na Categoria ({linkedCat ? linkedCat.name : 'Investimento'})
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setIsCategoryModalOpen(true)}
+                  className="rounded-md border border-white/10 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-bold text-zinc-300 hover:text-white hover:bg-zinc-800 transition shrink-0"
+                  title="Configurar qual categoria recebe a valorização líquida"
+                >
+                  ⚙️ Vincular
+                </button>
+              </div>
+              <p className="mt-1 text-2xl font-black tracking-tight text-blue-300 tabular-nums">
+                {formatBRL(currentSummary.netCategoryValue)}
               </p>
-              <p
-                className={`mt-1 text-2xl sm:text-3xl font-black tracking-tight tabular-nums ${
-                  (latestSummary?.totalDelta ?? 0) >= 0 ? 'text-blue-300' : 'text-amber-400'
-                }`}
-              >
-                {(latestSummary?.totalDelta ?? 0) > 0 ? '+' : ''}
-                {formatBRL(latestSummary?.totalDelta ?? 0)}
-              </p>
-              <p className="mt-1 text-[11px] text-zinc-500">Diferença de patrimônio vs mês anterior</p>
+              <div className="mt-1 flex items-center justify-between gap-1 text-[11px] text-zinc-400">
+                <span className="truncate">
+                  {currentSummary.totalYield > 0 || currentSummary.totalWithdrawn > 0
+                    ? `${formatBRL(currentSummary.totalYield)} − ${formatBRL(currentSummary.totalWithdrawn)} saques`
+                    : 'Valorização − Saques do mês'}
+                </span>
+                {linkedCat && (
+                  <Link to="/" className="text-blue-300 hover:underline font-bold shrink-0">
+                    Ver Home →
+                  </Link>
+                )}
+              </div>
             </Card>
           </div>
         )}
       </div>
 
-      {/* MODO SIMPLES: LISTA DIRETA E CLARA DOS BANCOS/CORRETORAS */}
-      {isSimple ? (
+      {/* SELETOR DOS DOIS MEIOS DISTINTOS: 1) Atualização de Valor | 2) Saques por Carteira */}
+      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-1.5 shadow-lg">
+        <button
+          type="button"
+          onClick={() => setActiveTab('valuation')}
+          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs sm:text-sm font-extrabold transition ${
+            activeTab === 'valuation'
+              ? 'bg-gradient-to-r from-emerald-500/25 to-teal-500/20 text-emerald-300 border border-emerald-500/35 shadow-sm'
+              : 'text-zinc-400 hover:text-white hover:bg-zinc-900/60'
+          }`}
+        >
+          <IconTrendingUp className="h-4 w-4 shrink-0" />
+          <span>1. Atualização de Valor</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('withdrawals')}
+          className={`flex items-center justify-center gap-2 rounded-xl py-2.5 px-3 text-xs sm:text-sm font-extrabold transition ${
+            activeTab === 'withdrawals'
+              ? 'bg-gradient-to-r from-amber-500/25 to-orange-500/20 text-amber-300 border border-amber-500/35 shadow-sm'
+              : 'text-zinc-400 hover:text-white hover:bg-zinc-900/60'
+          }`}
+        >
+          <IconArrowDownLeft className="h-4 w-4 shrink-0" />
+          <span>
+            2. Saques por Carteira
+            {(data.withdrawals?.length ?? 0) > 0 ? ` (${data.withdrawals!.length})` : ''}
+          </span>
+        </button>
+      </div>
+
+      {/* ================= MEIO 2: PAINEL DEDICADO DE SAQUES POR CARTEIRA ================= */}
+      {activeTab === 'withdrawals' ? (
+        <div className="space-y-5">
+          {/* Resumo de Saques Evidenciado em Cada Carteira */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-extrabold text-white">
+                  Saques e Valor Íntegro por Carteira ({monthLabel(referenceMonth)})
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Ao sacar de qualquer carteira, o valor íntegro já é atualizado na hora e o saque fica registrado separadamente.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => openRedeemModal()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-extrabold text-black hover:bg-amber-300 transition shadow-lg shadow-amber-500/15"
+              >
+                <IconArrowDownLeft className="h-4 w-4" /> Novo Saque
+              </button>
+            </div>
+
+            {data.accounts.length === 0 ? (
+              <Card className="p-6 text-center text-sm text-zinc-400">
+                Cadastre uma corretora primeiro para registrar saques.
+              </Card>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {data.accounts.map((acc) => {
+                  const intactBal = getAccountBalanceAtMonth(acc.id, referenceMonth);
+                  const snap = snapshotMap.get(`${acc.id}_${referenceMonth}`);
+                  const monthWithdrawn =
+                    withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${referenceMonth}`) ?? 0;
+                  const monthYield = snap ? (snap.delta_cents ?? 0) + monthWithdrawn : 0;
+                  const allTimeWithdrawn = withdrawalsByAccountMonth.totalByAcc.get(acc.id) ?? {
+                    amount_cents: 0,
+                    count: 0,
+                  };
+
+                  return (
+                    <Card
+                      key={acc.id}
+                      className={`flex flex-col justify-between gap-3.5 p-4 ${
+                        monthWithdrawn > 0 ? 'border-amber-500/35 bg-gradient-to-br from-zinc-950 to-amber-950/15' : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="h-3 w-3 rounded-full shrink-0 ring-2 ring-white/10"
+                            style={{ backgroundColor: acc.color }}
+                          />
+                          <h3 className="font-extrabold text-sm text-white truncate">{acc.name}</h3>
+                        </div>
+                        {monthWithdrawn > 0 && (
+                          <span className="rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300 shrink-0">
+                            Sacou no mês
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-zinc-900/50 p-3">
+                        <div>
+                          <span className="text-[10px] font-bold uppercase text-zinc-400 block">
+                            Valor Íntegro Atual
+                          </span>
+                          <p className="text-base font-black text-white tabular-nums mt-0.5">
+                            {formatBRL(intactBal)}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <span className="text-[10px] font-bold uppercase text-amber-300/90 block">
+                            Sacado em {formatMonthHeader(referenceMonth)}
+                          </span>
+                          <p
+                            className={`text-base font-black tabular-nums mt-0.5 ${
+                              monthWithdrawn > 0 ? 'text-amber-300' : 'text-zinc-500'
+                            }`}
+                          >
+                            {monthWithdrawn > 0 ? `-${formatBRL(monthWithdrawn)}` : formatBRL(0)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-zinc-400 px-0.5">
+                        <span>
+                          Valorização mês:{' '}
+                          <strong className={monthYield > 0 ? 'text-emerald-400' : 'text-zinc-300'}>
+                            {monthYield > 0 ? `+${formatBRL(monthYield)}` : formatBRL(monthYield)}
+                          </strong>
+                        </span>
+                        <span>
+                          Total histórico sacado:{' '}
+                          <strong className="text-amber-300">
+                            {formatBRL(allTimeWithdrawn.amount_cents)}
+                          </strong>{' '}
+                          ({allTimeWithdrawn.count}x)
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => openRedeemModal(acc.id)}
+                        disabled={intactBal <= 0}
+                        className="w-full rounded-xl border border-amber-500/35 bg-amber-500/15 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 transition disabled:opacity-40"
+                      >
+                        ↙ Sacar de {acc.name}
+                      </button>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Histórico Detalhado de Saques Realizados */}
+          <Card className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">Histórico de Saques Realizados</h3>
+                <p className="text-xs text-zinc-500">
+                  Registro individual de todos os saques feitos nas carteiras
+                </p>
+              </div>
+              <div className="w-full sm:w-56">
+                <CustomSelect
+                  value={withdrawalWalletFilter}
+                  onChange={setWithdrawalWalletFilter}
+                  options={[
+                    { value: 'all', label: 'Todas as carteiras' },
+                    ...data.accounts.map((a) => ({
+                      value: String(a.id),
+                      label: a.name,
+                    })),
+                  ]}
+                  placeholder="Filtrar carteira..."
+                />
+              </div>
+            </div>
+
+            {filteredWithdrawals.length === 0 ? (
+              <div className="py-8 text-center text-sm text-zinc-500">
+                Nenhum saque registrado até o momento.
+              </div>
+            ) : (
+              <div className="divide-y divide-white/[0.06]">
+                {filteredWithdrawals.map((w) => {
+                  const destName =
+                    userAccounts.find((a) => a.slug === w.destination_account_id)?.name ??
+                    w.destination_account_id.toUpperCase();
+                  return (
+                    <div
+                      key={w.id}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3 px-1 hover:bg-zinc-900/40 rounded-xl transition"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className="h-3 w-3 rounded-full shrink-0"
+                          style={{ backgroundColor: w.account_color || '#f59e0b' }}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-extrabold text-sm text-white">
+                              {w.account_name}
+                            </span>
+                            <span className="rounded-md bg-zinc-900 border border-white/[0.07] px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                              ➔ {destName}
+                            </span>
+                            <span className="text-[11px] text-zinc-500 capitalize">
+                              {dayLabel(w.withdrawn_on)} ({formatMonthHeader(w.month)})
+                            </span>
+                          </div>
+                          {w.note && (
+                            <p className="text-xs text-zinc-400 truncate mt-0.5">{w.note}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 ml-auto">
+                        <span className="font-black text-sm sm:text-base text-amber-300 tabular-nums">
+                          -{formatBRL(w.amount_cents)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleReverseWithdrawal(w)}
+                          className="rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-[11px] font-bold text-red-300 hover:bg-red-500/20 transition"
+                          title="Estornar saque e devolver saldo à corretora"
+                        >
+                          Estornar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Card>
+        </div>
+      ) : isSimple ? (
+        /* ================= MEIO 1 (MODO SIMPLES): LISTA DIRETA E CLARA DAS CARTEIRAS ================= */
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -485,7 +879,7 @@ export default function Investments() {
                 Onde meu dinheiro está guardado
               </h2>
               <p className="text-xs text-zinc-400">
-                Toque em Atualizar Saldos para informar o valor atual ou em Sacar para transferir para sua conta
+                Toque em Atualizar Valor para informar o saldo atual ou em Sacar para resgatar já abatendo do valor íntegro
               </p>
             </div>
           </div>
@@ -504,7 +898,12 @@ export default function Investments() {
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               {data.accounts.map((acc) => {
-                const currentBal = getAccountLatestBalance(acc.id);
+                const currentBal = getAccountBalanceAtMonth(acc.id, referenceMonth);
+                const snap = snapshotMap.get(`${acc.id}_${referenceMonth}`);
+                const monthWithdrawn =
+                  withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${referenceMonth}`) ?? 0;
+                const monthYield = snap ? (snap.delta_cents ?? 0) + monthWithdrawn : 0;
+
                 return (
                   <Card key={acc.id} className="flex flex-col justify-between gap-4 p-5">
                     <div className="flex items-start justify-between gap-2">
@@ -536,19 +935,31 @@ export default function Investments() {
                     </div>
 
                     <div>
-                      <p className="text-xs font-semibold text-zinc-400">Valor Guardado Atual:</p>
+                      <p className="text-xs font-semibold text-zinc-400">Valor Íntegro Guardado:</p>
                       <p className="text-2xl sm:text-3xl font-black text-emerald-400 tabular-nums mt-0.5">
                         {formatBRL(currentBal)}
                       </p>
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        {monthYield !== 0 && (
+                          <span className="rounded-lg bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 font-bold text-emerald-300">
+                            Valorizou {monthYield > 0 ? `+${formatBRL(monthYield)}` : formatBRL(monthYield)}
+                          </span>
+                        )}
+                        {monthWithdrawn > 0 && (
+                          <span className="rounded-lg bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 font-bold text-amber-300">
+                            Sacado -{formatBRL(monthWithdrawn)}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/[0.06]">
                       <button
                         type="button"
-                        onClick={() => openMonthEditor(activeLatestMonth || new Date().toISOString().slice(0, 7))}
+                        onClick={() => openMonthEditor(referenceMonth)}
                         className="rounded-xl border border-white/10 bg-zinc-900 py-2.5 text-xs font-bold text-zinc-200 hover:bg-zinc-800 transition"
                       >
-                        ✏️ Alterar Valor
+                        ✏️ Atualizar Valor
                       </button>
                       <button
                         type="button"
@@ -565,332 +976,373 @@ export default function Investments() {
           )}
         </div>
       ) : (
+        /* ================= MEIO 1 (MODO DETALHADO): ATUALIZAÇÃO DE VALOR & EVOLUÇÃO ================= */
         <>
-      {/* ================= ITENS 51, 52 E 56: PROJEÇÃO DIÁRIA CDI, INFLAÇÃO E GRÁFICO DE EVOLUÇÃO ================= */}
-      {(() => {
-        const baseBalance = latestSummary?.totalBalance ?? 0;
-        // Taxa CDI estimada ~11.15% a.a. (~0.042% por dia útil / ~0.88% ao mês)
-        const now = new Date();
-        const dayOfMonth = now.getDate();
-        const businessDaysElapsed = Math.max(1, Math.round((dayOfMonth / 30) * 21));
-        const dailyRate = 0.00042; // ~100% CDI diário
-        const dailyYieldCents = Math.round(baseBalance * dailyRate);
-        const projectedSoFarCents = Math.round(baseBalance * (Math.pow(1 + dailyRate, businessDaysElapsed) - 1));
-        const projectedFullMonthCents = Math.round(baseBalance * (Math.pow(1 + dailyRate, 21) - 1));
+          {(() => {
+            const baseBalance = currentSummary.totalBalance;
+            const now = new Date();
+            const dayOfMonth = now.getDate();
+            const businessDaysElapsed = Math.max(1, Math.round((dayOfMonth / 30) * 21));
+            const dailyRate = 0.00042;
+            const dailyYieldCents = Math.round(baseBalance * dailyRate);
+            const projectedSoFarCents = Math.round(baseBalance * (Math.pow(1 + dailyRate, businessDaysElapsed) - 1));
+            const projectedFullMonthCents = Math.round(baseBalance * (Math.pow(1 + dailyRate, 21) - 1));
 
-        // Item 56: Comparador vs Inflação (IPCA médio estimado ~0,38% a.m.)
-        const ipcaMonthlyRate = 0.0038;
-        const inflationCostCents = Math.round(baseBalance * ipcaMonthlyRate);
-        const actualYieldCents = (latestSummary?.valorizacaoInvest ?? 0) > 0 ? latestSummary!.valorizacaoInvest : projectedFullMonthCents;
-        const realGainAboveInflationCents = actualYieldCents - inflationCostCents;
+            const ipcaMonthlyRate = 0.0038;
+            const inflationCostCents = Math.round(baseBalance * ipcaMonthlyRate);
+            const actualYieldCents = currentSummary.totalYield > 0 ? currentSummary.totalYield : projectedFullMonthCents;
+            const realGainAboveInflationCents = actualYieldCents - inflationCostCents;
 
-        return (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Item 51 & 56: Projeção Diária CDI + Ganho Real vs IPCA */}
-            <Card className="lg:col-span-5 border-emerald-500/25 bg-gradient-to-br from-zinc-950 via-zinc-950 to-emerald-950/20 space-y-3.5">
-              <div className="flex items-center justify-between">
+            return (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Projeção Diária CDI + Ganho Real vs IPCA */}
+                <Card className="lg:col-span-5 border-emerald-500/25 bg-gradient-to-br from-zinc-950 via-zinc-950 to-emerald-950/20 space-y-3.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        ⚡ Projeção Diária (~100% CDI)
+                      </span>
+                      <h3 className="text-sm font-extrabold text-white mt-1">
+                        Simulador de Rendimento & Inflação
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openMonthEditor(referenceMonth)}
+                      className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 transition"
+                    >
+                      ✏️ Atualizar Saldos
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5">
+                      <span className="text-[10px] text-zinc-400 block">Rendimento p/ Dia Útil</span>
+                      <p className="font-extrabold text-emerald-400 text-sm tabular-nums mt-0.5">
+                        +{formatBRL(dailyYieldCents)}/dia
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5">
+                      <span className="text-[10px] text-zinc-400 block">Projetado até Hoje ({businessDaysElapsed} d.u.)</span>
+                      <p className="font-extrabold text-emerald-300 text-sm tabular-nums mt-0.5">
+                        +{formatBRL(projectedSoFarCents)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-white/[0.06] bg-zinc-900/40 p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400">Projeção Fechamento Mensal (CDI):</span>
+                      <span className="font-bold text-emerald-300 tabular-nums">+{formatBRL(projectedFullMonthCents)}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-zinc-400">Inflação Estimada no Mês (IPCA ~0,38%):</span>
+                      <span className="font-bold text-amber-400 tabular-nums">-{formatBRL(inflationCostCents)}</span>
+                    </div>
+                    <div className="flex items-center justify-between border-t border-white/[0.06] pt-1.5">
+                      <span className="font-bold text-zinc-200">Ganho Real Acima da Inflação:</span>
+                      <span className={`font-extrabold tabular-nums ${realGainAboveInflationCents >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {realGainAboveInflationCents >= 0 ? '+' : ''}{formatBRL(realGainAboveInflationCents)}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-500">
+                    💡 Atualize os saldos pelo botão acima e use a aba <strong>Saques por Carteira</strong> para resgates sem misturar rendimento com retiradas.
+                  </p>
+                </Card>
+
+                {/* Gráfico de Evolução Patrimonial */}
+                <Card className="lg:col-span-7 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                        <span>📈</span> Curva de Evolução Patrimonial
+                      </h3>
+                      <p className="text-[11px] text-zinc-400">
+                        Crescimento histórico do valor íntegro acumulado mês a mês
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-end justify-between gap-2 h-44 pt-6 px-2">
+                    {(() => {
+                      const chartMonths = months.slice(-8);
+                      const maxTotal = Math.max(...chartMonths.map((m) => monthlySummaries[m]?.totalBalance ?? 0), 1);
+                      return chartMonths.map((m) => {
+                        const bal = monthlySummaries[m]?.totalBalance ?? 0;
+                        const hPct = Math.max(8, Math.round((bal / maxTotal) * 100));
+                        const isSelected = m === referenceMonth;
+                        return (
+                          <div key={m} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
+                            <span className="text-[9px] font-bold text-zinc-400 tabular-nums truncate max-w-full">
+                              {bal > 0 ? `R$${(bal / 100000).toFixed(1)}k` : '—'}
+                            </span>
+                            <div className="w-full flex justify-center items-end h-28">
+                              <div
+                                onClick={() => openMonthEditor(m)}
+                                className={`cursor-pointer w-full max-w-10 rounded-t-xl transition-all duration-500 ${
+                                  isSelected
+                                    ? 'bg-gradient-to-t from-emerald-600 to-teal-300 shadow-lg shadow-emerald-500/25'
+                                    : 'bg-zinc-800 hover:bg-zinc-700'
+                                }`}
+                                style={{ height: `${hPct}%` }}
+                                title={`${formatMonthHeader(m)}: ${formatBRL(bal)}`}
+                              />
+                            </div>
+                            <span className={`text-[10px] font-bold uppercase ${isSelected ? 'text-emerald-300' : 'text-zinc-500'}`}>
+                              {formatMonthHeader(m)}
+                            </span>
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                </Card>
+              </div>
+            );
+          })()}
+
+          {/* Distribuição da Carteira por Conta */}
+          <DistributionChart
+            title={`Alocação do Valor Íntegro (${formatMonthHeader(referenceMonth)})`}
+            subtitle="Participação atual de cada corretora já descontando eventuais saques"
+            items={portfolioDistribution}
+            storageKey="invest_distribution"
+          />
+
+          {/* Planilha de Evolução Patrimonial (Com Valorização e Saques separados por carteira!) */}
+          <Card className="!p-0 overflow-hidden">
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 ${
+                tableCollapse.isOpen ? 'border-b border-white/[0.06]' : ''
+              } bg-zinc-900/40 cursor-pointer select-none group`}
+              onClick={tableCollapse.toggle}
+            >
+              <div className="flex items-center gap-2.5">
+                <CollapseButton
+                  isOpen={tableCollapse.isOpen}
+                  onToggle={tableCollapse.toggle}
+                />
                 <div>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                    ⚡ Projeção Diária (~100% CDI)
-                  </span>
-                  <h3 className="text-sm font-extrabold text-white mt-1">
-                    Simulador de Rendimento & Inflação
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openMonthEditor(activeLatestMonth || new Date().toISOString().slice(0, 7))}
-                  className="rounded-xl border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 transition"
-                >
-                  ✏️ Dar Veredito Manual
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 text-xs">
-                <div className="rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5">
-                  <span className="text-[10px] text-zinc-400 block">Rendimento p/ Dia Útil</span>
-                  <p className="font-extrabold text-emerald-400 text-sm tabular-nums mt-0.5">
-                    +{formatBRL(dailyYieldCents)}/dia
-                  </p>
-                </div>
-                <div className="rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5">
-                  <span className="text-[10px] text-zinc-400 block">Projetado até Hoje ({businessDaysElapsed} d.u.)</span>
-                  <p className="font-extrabold text-emerald-300 text-sm tabular-nums mt-0.5">
-                    +{formatBRL(projectedSoFarCents)}
+                  <h2 className="font-bold text-sm text-white group-hover:text-emerald-300 transition">
+                    Planilha de Evolução Patrimonial (Saldos, Valorização e Saques)
+                  </h2>
+                  <p className="text-[11px] text-zinc-500">
+                    Clique no mês para atualizar saldos ou em Sacar na corretora para registrar resgate
                   </p>
                 </div>
               </div>
-
-              {/* Item 56: Comparativo vs IPCA */}
-              <div className="rounded-xl border border-white/[0.06] bg-zinc-900/40 p-3 text-xs space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400">Projeção Fechamento Mensal (CDI):</span>
-                  <span className="font-bold text-emerald-300 tabular-nums">+{formatBRL(projectedFullMonthCents)}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-400">Inflação Estimada no Mês (IPCA ~0,38%):</span>
-                  <span className="font-bold text-amber-400 tabular-nums">-{formatBRL(inflationCostCents)}</span>
-                </div>
-                <div className="flex items-center justify-between border-t border-white/[0.06] pt-1.5">
-                  <span className="font-bold text-zinc-200">Ganho Real Acima da Inflação:</span>
-                  <span className={`font-extrabold tabular-nums ${realGainAboveInflationCents >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-                    {realGainAboveInflationCents >= 0 ? '+' : ''}{formatBRL(realGainAboveInflationCents)}
-                  </span>
-                </div>
-              </div>
-              <p className="text-[10px] text-zinc-500">
-                💡 A projeção acompanha os dias úteis automaticamente; no fim do mês você confirma o saldo exato no botão <strong>Dar Veredito Manual</strong>.
-              </p>
-            </Card>
-
-            {/* Item 52: Gráfico de Evolução Patrimonial */}
-            <Card className="lg:col-span-7 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                    <span>📈</span> Curva de Evolução Patrimonial
-                  </h3>
-                  <p className="text-[11px] text-zinc-400">
-                    Crescimento histórico do seu patrimônio acumulado mês a mês
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-end justify-between gap-2 h-44 pt-6 px-2">
-                {(() => {
-                  const chartMonths = months.slice(-8);
-                  const maxTotal = Math.max(...chartMonths.map((m) => monthlySummaries[m]?.totalBalance ?? 0), 1);
-                  return chartMonths.map((m) => {
-                    const bal = monthlySummaries[m]?.totalBalance ?? 0;
-                    const hPct = Math.max(8, Math.round((bal / maxTotal) * 100));
-                    const isLatest = m === activeLatestMonth;
-                    return (
-                      <div key={m} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
-                        <span className="text-[9px] font-bold text-zinc-400 tabular-nums truncate max-w-full">
-                          {bal > 0 ? `R$${(bal / 100000).toFixed(1)}k` : '—'}
-                        </span>
-                        <div className="w-full flex justify-center items-end h-28">
-                          <div
-                            onClick={() => openMonthEditor(m)}
-                            className={`cursor-pointer w-full max-w-10 rounded-t-xl transition-all duration-500 ${
-                              isLatest
-                                ? 'bg-gradient-to-t from-emerald-600 to-teal-300 shadow-lg shadow-emerald-500/25'
-                                : 'bg-zinc-800 hover:bg-zinc-700'
-                            }`}
-                            style={{ height: `${hPct}%` }}
-                            title={`${formatMonthHeader(m)}: ${formatBRL(bal)}`}
-                          />
-                        </div>
-                        <span className={`text-[10px] font-bold uppercase ${isLatest ? 'text-emerald-300' : 'text-zinc-500'}`}>
-                          {formatMonthHeader(m)}
-                        </span>
-                      </div>
-                    );
-                  });
-                })()}
-              </div>
-            </Card>
-          </div>
-        );
-      })()}
-
-      {/* Distribuição da Carteira por Conta (Com botão de Sacar, Editar e Excluir) */}
-      <DistributionChart
-        title={`Alocação do Patrimônio (${formatMonthHeader(activeLatestMonth)})`}
-        subtitle="Participação de cada corretora. Clique em Sacar para resgatar dinheiro para sua conta"
-        items={portfolioDistribution}
-        storageKey="invest_distribution"
-      />
-
-      {/* Tabela de Evolução Estilo Planilha */}
-      <Card className="!p-0 overflow-hidden">
-        <div
-          className={`flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 ${
-            tableCollapse.isOpen ? 'border-b border-white/[0.06]' : ''
-          } bg-zinc-900/40 cursor-pointer select-none group`}
-          onClick={tableCollapse.toggle}
-        >
-          <div className="flex items-center gap-2.5">
-            <CollapseButton
-              isOpen={tableCollapse.isOpen}
-              onToggle={tableCollapse.toggle}
-            />
-            <div>
-              <h2 className="font-bold text-sm text-white group-hover:text-emerald-300 transition">
-                Planilha de Evolução Patrimonial
-              </h2>
-              <p className="text-[11px] text-zinc-500">
-                Clique no cabeçalho do mês para atualizar saldos ou no ícone da instituição para editar
-              </p>
+              {tableCollapse.isOpen && (
+                <span className="rounded-lg bg-zinc-900 border border-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+                  Arraste horizontalmente ↔
+                </span>
+              )}
             </div>
-          </div>
-          {tableCollapse.isOpen && (
-            <span className="rounded-lg bg-zinc-900 border border-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-zinc-400">
-              Arraste horizontalmente ↔
-            </span>
-          )}
-        </div>
 
-        {tableCollapse.isOpen && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
-            <thead>
-              <tr className="border-b border-white/[0.08] bg-zinc-900/90 text-zinc-400 font-bold uppercase tracking-wider text-[11px]">
-                <th className="sticky left-0 z-20 bg-zinc-900 px-4 py-3 border-r border-white/[0.08] min-w-48">
-                  Instituição / Mês
-                </th>
-                {months.map((m) => (
-                  <th
-                    key={m}
-                    className="px-4 py-3 text-right min-w-28 hover:text-emerald-300 cursor-pointer transition"
-                    onClick={() => openMonthEditor(m)}
-                    title="Clique para editar este mês"
-                  >
-                    <span className="inline-flex items-center gap-1 hover:underline">
-                      {formatMonthHeader(m)}
-                      <span className="text-[10px] opacity-60">✏️</span>
-                    </span>
-                  </th>
-                ))}
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-white/[0.05] font-medium">
-              {data.accounts.map((acc) => (
-                <Fragment key={acc.id}>
-                  {/* Linha Saldo da Conta */}
-                  <tr className="hover:bg-zinc-900/40 transition">
-                    <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-3 border-r border-white/[0.06] font-bold flex items-center justify-between gap-2 text-zinc-100">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0 ring-2 ring-white/10"
-                          style={{ backgroundColor: acc.color }}
-                        />
-                        <span className="truncate">{acc.name}</span>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openRedeemModal(acc.id)}
-                          className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-amber-500/20 transition"
-                          title={`Sacar saldo de ${acc.name}`}
-                        >
-                          Sacar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditAccountModal(acc)}
-                          className="rounded-md p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 transition"
-                          title={`Editar ${acc.name}`}
-                        >
-                          <IconEdit className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAccount(acc.id, acc.name)}
-                          className="rounded-md p-1 text-zinc-500 hover:bg-red-500/20 hover:text-red-400 transition"
-                          title={`Excluir ${acc.name}`}
-                        >
-                          <IconTrash className="h-3 w-3" />
-                        </button>
-                      </div>
-                    </td>
-                    {months.map((m) => {
-                      const snap = snapshotMap.get(`${acc.id}_${m}`);
-                      return (
-                        <td key={m} className="px-4 py-3 text-right tabular-nums font-bold text-zinc-100">
-                          {snap ? formatBRL(snap.balance_cents) : '—'}
-                        </td>
-                      );
-                    })}
-                  </tr>
-
-                  {/* Linha Rendimento / Saque da Conta */}
-                  <tr className="bg-zinc-950/60 hover:bg-zinc-900/30 transition text-[11px]">
-                    <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-1.5 border-r border-white/[0.06] text-zinc-500 pl-8">
-                      ↳ Variação / Rendimento
-                    </td>
-                    {months.map((m) => {
-                      const snap = snapshotMap.get(`${acc.id}_${m}`);
-                      const val = snap?.delta_cents ?? 0;
-                      return (
-                        <td
+            {tableCollapse.isOpen && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/[0.08] bg-zinc-900/90 text-zinc-400 font-bold uppercase tracking-wider text-[11px]">
+                      <th className="sticky left-0 z-20 bg-zinc-900 px-4 py-3 border-r border-white/[0.08] min-w-52">
+                        Instituição / Mês
+                      </th>
+                      {months.map((m) => (
+                        <th
                           key={m}
-                          className={`px-4 py-1.5 text-right tabular-nums font-semibold ${
-                            val > 0 ? 'text-emerald-400' : val < 0 ? 'text-red-400' : 'text-zinc-600'
+                          className={`px-4 py-3 text-right min-w-28 hover:text-emerald-300 cursor-pointer transition ${
+                            m === referenceMonth ? 'text-emerald-300 bg-emerald-500/[0.06]' : ''
                           }`}
+                          onClick={() => openMonthEditor(m)}
+                          title="Clique para editar saldos deste mês"
                         >
-                          {snap ? (val > 0 ? `+${formatBRL(val)}` : formatBRL(val)) : '—'}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                </Fragment>
-              ))}
+                          <span className="inline-flex items-center gap-1 hover:underline">
+                            {formatMonthHeader(m)}
+                            <span className="text-[10px] opacity-60">✏️</span>
+                          </span>
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
 
-              {/* Linha TOTAL PATRIMÔNIO */}
-              <tr className="border-t-2 border-white/[0.1] bg-zinc-900/80 font-extrabold text-white">
-                <td className="sticky left-0 z-10 bg-zinc-900 px-4 py-3.5 border-r border-white/[0.08]">
-                  PATRIMÔNIO TOTAL
-                </td>
-                {months.map((m) => {
-                  const s = monthlySummaries[m];
-                  return (
-                    <td key={m} className="px-4 py-3.5 text-right tabular-nums text-emerald-400 text-sm">
-                      {s?.totalBalance ? formatBRL(s.totalBalance) : '—'}
-                    </td>
-                  );
-                })}
-              </tr>
+                  <tbody className="divide-y divide-white/[0.05] font-medium">
+                    {data.accounts.map((acc) => (
+                      <Fragment key={acc.id}>
+                        {/* 1. Linha Valor Íntegro da Carteira */}
+                        <tr className="hover:bg-zinc-900/40 transition">
+                          <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-3 border-r border-white/[0.06] font-bold flex items-center justify-between gap-2 text-zinc-100">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0 ring-2 ring-white/10"
+                                style={{ backgroundColor: acc.color }}
+                              />
+                              <span className="truncate">{acc.name}</span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openRedeemModal(acc.id)}
+                                className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-amber-500/20 transition"
+                                title={`Sacar saldo de ${acc.name}`}
+                              >
+                                Sacar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditAccountModal(acc)}
+                                className="rounded-md p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 transition"
+                                title={`Editar ${acc.name}`}
+                              >
+                                <IconEdit className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAccount(acc.id, acc.name)}
+                                className="rounded-md p-1 text-zinc-500 hover:bg-red-500/20 hover:text-red-400 transition"
+                                title={`Excluir ${acc.name}`}
+                              >
+                                <IconTrash className="h-3 w-3" />
+                              </button>
+                            </div>
+                          </td>
+                          {months.map((m) => {
+                            const snap = snapshotMap.get(`${acc.id}_${m}`);
+                            const fallbackBal = getPreviousBalance(acc.id, m);
+                            return (
+                              <td key={m} className="px-4 py-3 text-right tabular-nums font-bold text-zinc-100">
+                                {snap ? formatBRL(snap.balance_cents) : fallbackBal > 0 ? <span className="text-zinc-500">{formatBRL(fallbackBal)}</span> : '—'}
+                              </td>
+                            );
+                          })}
+                        </tr>
 
-              {/* Linha Valorização Investimentos */}
-              <tr className="bg-zinc-950 hover:bg-zinc-900/30 font-semibold text-zinc-300">
-                <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-2 border-r border-white/[0.06] text-[11px] text-zinc-400">
-                  Valorização Positiva
-                </td>
-                {months.map((m) => {
-                  const val = monthlySummaries[m]?.valorizacaoInvest ?? 0;
-                  return (
-                    <td
-                      key={m}
-                      className={`px-4 py-2 text-right tabular-nums text-[11px] font-bold ${
-                        val > 0 ? 'text-emerald-400' : val < 0 ? 'text-red-400' : 'text-zinc-600'
-                      }`}
-                    >
-                      {val !== 0 ? `+${formatBRL(val)}` : '—'}
-                    </td>
-                  );
-                })}
-              </tr>
+                        {/* 2. Linha Valorização / Rendimento da Carteira */}
+                        <tr className="bg-zinc-950/60 hover:bg-zinc-900/30 transition text-[11px]">
+                          <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-1.5 border-r border-white/[0.06] text-zinc-500 pl-8">
+                            ↳ Valorização / Rendimento
+                          </td>
+                          {months.map((m) => {
+                            const snap = snapshotMap.get(`${acc.id}_${m}`);
+                            const wCents = withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${m}`) ?? 0;
+                            const yieldVal = snap ? (snap.delta_cents ?? 0) + wCents : 0;
+                            return (
+                              <td
+                                key={m}
+                                className={`px-4 py-1.5 text-right tabular-nums font-semibold ${
+                                  yieldVal > 0 ? 'text-emerald-400' : yieldVal < 0 ? 'text-red-400' : 'text-zinc-600'
+                                }`}
+                              >
+                                {snap ? (yieldVal > 0 ? `+${formatBRL(yieldVal)}` : formatBRL(yieldVal)) : '—'}
+                              </td>
+                            );
+                          })}
+                        </tr>
 
-              {/* Linha Valor Diferença */}
-              <tr className="bg-zinc-950/80 hover:bg-zinc-900/30 text-zinc-400">
-                <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-2 border-r border-white/[0.06] text-[11px] text-zinc-500">
-                  Variação Líquida
-                </td>
-                {months.map((m) => {
-                  const val = monthlySummaries[m]?.valorDiferenca ?? 0;
-                  return (
-                    <td
-                      key={m}
-                      className={`px-4 py-2 text-right tabular-nums text-[11px] font-semibold ${
-                        val > 0 ? 'text-zinc-300' : val < 0 ? 'text-red-400' : 'text-zinc-600'
-                      }`}
-                    >
-                      {val !== 0 ? formatBRL(val) : '—'}
-                    </td>
-                  );
-                })}
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        )}
-      </Card>
+                        {/* 3. Linha Saques Realizados na Carteira */}
+                        <tr className="bg-zinc-950/80 hover:bg-zinc-900/30 transition text-[11px]">
+                          <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-1.5 border-r border-white/[0.06] text-amber-400/80 pl-8">
+                            ↳ Saques realizados
+                          </td>
+                          {months.map((m) => {
+                            const wCents = withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${m}`) ?? 0;
+                            return (
+                              <td
+                                key={m}
+                                className={`px-4 py-1.5 text-right tabular-nums font-bold ${
+                                  wCents > 0 ? 'text-amber-300' : 'text-zinc-700'
+                                }`}
+                              >
+                                {wCents > 0 ? `-${formatBRL(wCents)}` : '—'}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      </Fragment>
+                    ))}
+
+                    {/* Linha TOTAL PATRIMÔNIO ÍNTEGRO */}
+                    <tr className="border-t-2 border-white/[0.1] bg-zinc-900/80 font-extrabold text-white">
+                      <td className="sticky left-0 z-10 bg-zinc-900 px-4 py-3.5 border-r border-white/[0.08]">
+                        VALOR ÍNTEGRO TOTAL
+                      </td>
+                      {months.map((m) => {
+                        const s = monthlySummaries[m];
+                        return (
+                          <td key={m} className="px-4 py-3.5 text-right tabular-nums text-emerald-400 text-sm">
+                            {s?.totalBalance ? formatBRL(s.totalBalance) : '—'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* Linha Valorização Bruta */}
+                    <tr className="bg-zinc-950 hover:bg-zinc-900/30 font-semibold text-zinc-300">
+                      <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-2 border-r border-white/[0.06] text-[11px] text-emerald-400">
+                        Valorizou no Mês (Bruto)
+                      </td>
+                      {months.map((m) => {
+                        const val = monthlySummaries[m]?.totalYield ?? 0;
+                        return (
+                          <td
+                            key={m}
+                            className={`px-4 py-2 text-right tabular-nums text-[11px] font-bold ${
+                              val > 0 ? 'text-emerald-400' : 'text-zinc-600'
+                            }`}
+                          >
+                            {val > 0 ? `+${formatBRL(val)}` : '—'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* Linha Total de Saques no Mês */}
+                    <tr className="bg-zinc-950/90 hover:bg-zinc-900/30 font-semibold">
+                      <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-2 border-r border-white/[0.06] text-[11px] text-amber-300">
+                        Total de Saques no Mês
+                      </td>
+                      {months.map((m) => {
+                        const val = monthlySummaries[m]?.totalWithdrawn ?? 0;
+                        return (
+                          <td
+                            key={m}
+                            className={`px-4 py-2 text-right tabular-nums text-[11px] font-bold ${
+                              val > 0 ? 'text-amber-300' : 'text-zinc-600'
+                            }`}
+                          >
+                            {val > 0 ? `-${formatBRL(val)}` : '—'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* Linha Atribuído na Categoria Investimento */}
+                    <tr className="bg-blue-950/20 hover:bg-blue-950/30 font-bold">
+                      <td className="sticky left-0 z-10 bg-zinc-950 px-4 py-2.5 border-r border-white/[0.06] text-[11px] text-blue-300">
+                        📈 Líquido na Categoria ({linkedCat ? linkedCat.name : 'Investimento'})
+                      </td>
+                      {months.map((m) => {
+                        const val = monthlySummaries[m]?.netCategoryValue ?? 0;
+                        return (
+                          <td
+                            key={m}
+                            className={`px-4 py-2.5 text-right tabular-nums text-[11px] font-extrabold ${
+                              val > 0 ? 'text-blue-300' : 'text-zinc-600'
+                            }`}
+                          >
+                            {val > 0 ? formatBRL(val) : '—'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
         </>
       )}
 
-      {/* Modal: Atualizar Saldo do Mês (100% Automático) */}
+      {/* Modal: Atualizar Saldo do Mês (Meio 1) */}
       <Modal
         isOpen={isUpdateModalOpen}
         onClose={() => setIsUpdateModalOpen(false)}
@@ -900,7 +1352,7 @@ export default function Investments() {
           <div>
             <h3 className="text-lg font-bold text-white">Atualizar Saldos do Mês</h3>
             <p className="text-xs text-zinc-400">
-              Defina o saldo final de cada corretora. O sistema calcula a rentabilidade sozinho!
+              Informe o valor íntegro atual de cada corretora. Eventuais saques feitos no mês são preservados separadamente!
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -933,20 +1385,20 @@ export default function Investments() {
           <div className="max-h-[60vh] overflow-y-auto space-y-3 pr-1">
             {data.accounts.map((acc) => {
               const prevBal = getPreviousBalance(acc.id, targetMonth);
+              const withdrawnInMonth = withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${targetMonth}`) ?? 0;
+              const defaultIntact = Math.max(0, prevBal - withdrawnInMonth);
               const rawVal = formBalances[acc.id] ?? '';
-              const currentCents = rawVal.trim() ? (parseBRL(rawVal) ?? 0) : prevBal;
-              const autoDiff = currentCents - prevBal;
-              const pct =
-                prevBal > 0
-                  ? ((autoDiff / prevBal) * 100).toFixed(1)
-                  : null;
+              const currentCents = rawVal.trim() ? (parseBRL(rawVal) ?? 0) : defaultIntact;
+              const netDiff = currentCents - prevBal;
+              const grossYield = netDiff + withdrawnInMonth;
+              const pct = prevBal > 0 ? ((grossYield / prevBal) * 100).toFixed(1) : null;
 
               return (
                 <div
                   key={acc.id}
                   className="rounded-xl border border-white/[0.07] bg-zinc-900/50 p-3.5 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-1">
                     <div className="flex items-center gap-2">
                       <span
                         className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -955,25 +1407,32 @@ export default function Investments() {
                       <span className="font-bold text-sm text-zinc-100">{acc.name}</span>
                     </div>
                     <span className="text-[11px] text-zinc-500">
-                      Saldo anterior:{' '}
+                      Mês anterior:{' '}
                       <button
                         type="button"
-                        onClick={() => setFormBalances((prev) => ({ ...prev, [acc.id]: centsToInput(prevBal) }))}
+                        onClick={() => setFormBalances((prev) => ({ ...prev, [acc.id]: centsToInput(defaultIntact) }))}
                         className="text-zinc-300 font-bold hover:text-emerald-400 hover:underline transition"
-                        title="Clique para preencher com o saldo anterior"
+                        title="Preencher com saldo base"
                       >
                         {formatBRL(prevBal)}
                       </button>
                     </span>
                   </div>
 
+                  {withdrawnInMonth > 0 && (
+                    <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300 flex items-center justify-between">
+                      <span>↙ Saques realizados neste mês:</span>
+                      <strong>-{formatBRL(withdrawnInMonth)}</strong>
+                    </div>
+                  )}
+
                   <div>
                     <label className="text-[10px] uppercase font-bold text-zinc-400 block mb-1">
-                      Novo Saldo da Carteira (R$)
+                      Valor Íntegro Atual na Corretora (R$)
                     </label>
                     <div className="relative">
                       <input
-                        placeholder={centsToInput(prevBal) || '0,00'}
+                        placeholder={centsToInput(defaultIntact) || '0,00'}
                         inputMode="decimal"
                         value={formBalances[acc.id] ?? ''}
                         onFocus={(e) => {
@@ -998,21 +1457,21 @@ export default function Investments() {
                     </div>
                   </div>
 
-                  {/* Variação calculada automaticamente em tempo real */}
+                  {/* Valorização calculada automaticamente em tempo real */}
                   <div className="flex items-center justify-between pt-1 text-xs px-1">
-                    <span className="text-[11px] text-zinc-500">Rentabilidade / Variação calculada:</span>
+                    <span className="text-[11px] text-zinc-500">Valorização calculada no mês:</span>
                     <span
                       className={`text-xs font-bold tabular-nums ${
-                        autoDiff > 0
+                        grossYield > 0
                           ? 'text-emerald-400'
-                          : autoDiff < 0
+                          : grossYield < 0
                           ? 'text-rose-400'
                           : 'text-zinc-500'
                       }`}
                     >
-                      {autoDiff > 0 ? `+${formatBRL(autoDiff)}` : formatBRL(autoDiff)}
-                      {pct !== null && ` (${autoDiff > 0 ? '+' : ''}${pct}%)`}
-                      {autoDiff > 0 ? ' ↗' : autoDiff < 0 ? ' ↘' : ''}
+                      {grossYield > 0 ? `+${formatBRL(grossYield)}` : formatBRL(grossYield)}
+                      {pct !== null && ` (${grossYield > 0 ? '+' : ''}${pct}%)`}
+                      {grossYield > 0 ? ' ↗' : grossYield < 0 ? ' ↘' : ''}
                     </span>
                   </div>
                 </div>
@@ -1038,7 +1497,7 @@ export default function Investments() {
         </form>
       </Modal>
 
-      {/* Modal: Saque / Resgate de Investimento */}
+      {/* Modal: Saque / Resgate de Investimento (Meio 2) */}
       <Modal
         isOpen={isRedeemOpen}
         onClose={() => setIsRedeemOpen(false)}
@@ -1047,10 +1506,10 @@ export default function Investments() {
         <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
           <div>
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <IconArrowDownLeft className="h-5 w-5 text-amber-400" /> Saque / Resgate
+              <IconArrowDownLeft className="h-5 w-5 text-amber-400" /> Registrar Saque de Investimento
             </h3>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Abate da corretora e transfere o dinheiro para a conta selecionada.
+              Atualiza imediatamente o valor íntegro da carteira, credita na conta destino e desconta do saldo da categoria de investimento.
             </p>
           </div>
         </div>
@@ -1059,23 +1518,23 @@ export default function Investments() {
           {/* Seleção de Carteira de Origem */}
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Corretora de Origem (Saque)
+              Carteira de Origem (Saque)
             </label>
             <CustomSelect
               value={String(redeemAccountId ?? '')}
               onChange={(val) => setRedeemAccountId(Number(val))}
               options={data.accounts.map((acc) => {
-                const bal = getAccountLatestBalance(acc.id);
+                const bal = getAccountBalanceAtMonth(acc.id, redeemOpMonth) || getAccountLatestBalance(acc.id);
                 return {
                   value: String(acc.id),
-                  label: `${acc.name} — ${formatBRL(bal)}`,
+                  label: `${acc.name} — Valor íntegro: ${formatBRL(bal)}`,
                   badge: bal <= 0 ? 'Sem saldo' : undefined,
                 };
               })}
               searchPlaceholder="Buscar corretora..."
             />
             <div className="mt-1 flex items-center justify-between text-xs text-zinc-400">
-              <span>Disponível nesta corretora:</span>
+              <span>Valor íntegro disponível:</span>
               <span className="font-bold text-zinc-200">{formatBRL(selectedRedeemBal)}</span>
             </div>
           </div>
@@ -1083,7 +1542,7 @@ export default function Investments() {
           {/* Seleção de Conta de Destino */}
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Conta de Destino (Receber Saldo)
+              Conta de Destino (Receber Dinheiro)
             </label>
             <CustomSelect
               value={redeemDestAccount}
@@ -1103,7 +1562,7 @@ export default function Investments() {
           {/* Valor do Resgate */}
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Valor a Sacar (R$)
+              Valor do Saque (R$)
             </label>
             <div className="relative">
               <input
@@ -1133,14 +1592,14 @@ export default function Investments() {
 
             {/* Chips de Atalho de Valor */}
             <div className="mt-2 flex flex-wrap gap-1.5">
-              {[10000, 50000, 100000].map((quickCents) => (
+              {[10000, 50000, 100000, 200000].map((quickCents) => (
                 <button
                   key={quickCents}
                   type="button"
                   onClick={() => setRedeemAmount(centsToInput(quickCents))}
                   className="rounded-lg border border-white/[0.08] bg-zinc-900 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 transition"
                 >
-                  +{formatBRL(quickCents)}
+                  {formatBRL(quickCents)}
                 </button>
               ))}
               {selectedRedeemBal > 0 && (
@@ -1155,21 +1614,35 @@ export default function Investments() {
             </div>
           </div>
 
-          {/* Data do Resgate */}
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Data da Operação
-            </label>
-            <input
-              type="date"
-              value={redeemDate}
-              onChange={(e) => setRedeemDate(e.target.value)}
-              className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2 text-sm text-zinc-200 font-bold outline-none focus:border-amber-500/60"
-              required
-            />
+          {/* Data e Motivo opcional */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
+                Data do Saque
+              </label>
+              <input
+                type="date"
+                value={redeemDate}
+                onChange={(e) => setRedeemDate(e.target.value)}
+                className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2 text-sm text-zinc-200 font-bold outline-none focus:border-amber-500/60"
+                required
+              />
+            </div>
+            <div>
+              <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
+                Motivo / Nota (Opcional)
+              </label>
+              <input
+                type="text"
+                placeholder="Ex: Reforma, emergência..."
+                value={redeemNote}
+                onChange={(e) => setRedeemNote(e.target.value)}
+                className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500/60"
+              />
+            </div>
           </div>
 
-          {/* Card de Pré-visualização da Transação */}
+          {/* Card de Pré-visualização do Impacto no Valor Íntegro e Categoria */}
           {parsedRedeemCents > 0 && (
             <div
               className={`rounded-xl border p-3 text-xs space-y-1.5 ${
@@ -1180,27 +1653,35 @@ export default function Investments() {
             >
               {isRedeemOverLimit ? (
                 <p className="font-bold text-red-400">
-                  ⚠️ O valor a sacar ({formatBRL(parsedRedeemCents)}) é maior que o saldo disponível na corretora ({formatBRL(selectedRedeemBal)}).
+                  ⚠️ O valor a sacar ({formatBRL(parsedRedeemCents)}) é maior que o valor íntegro disponível ({formatBRL(selectedRedeemBal)}).
                 </p>
               ) : (
                 <>
                   <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">Origem ({selectedRedeemAcc?.name}):</span>
-                    <span className="font-bold text-zinc-200">
-                      {formatBRL(selectedRedeemBal)} ➔ {formatBRL(redeemRemainingCents)}
+                    <span className="text-zinc-400">Novo valor íntegro ({selectedRedeemAcc?.name}):</span>
+                    <span className="font-bold text-zinc-100">
+                      {formatBRL(selectedRedeemBal)} ➔ <strong className="text-amber-300">{formatBRL(redeemRemainingCents)}</strong>
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-zinc-400">
-                      Destino ({userAccounts.find((a) => a.slug === redeemDestAccount)?.name ?? 'Conta'}):
+                      Crédito em {userAccounts.find((a) => a.slug === redeemDestAccount)?.name ?? 'Conta'}:
                     </span>
                     <span className="font-bold text-emerald-400">
-                      +{formatBRL(parsedRedeemCents)} no saldo
+                      +{formatBRL(parsedRedeemCents)}
                     </span>
                   </div>
-                  <p className="text-[10px] text-zinc-500 pt-1 border-t border-white/[0.05]">
-                    Será lançada uma Entrada no extrato dessa conta.
-                  </p>
+                  {linkedCat && (
+                    <div className="flex items-center justify-between border-t border-white/[0.06] pt-1.5">
+                      <span className="text-zinc-400">Saldo na categoria {linkedCat.name}:</span>
+                      <span className="font-bold text-blue-300">
+                        {formatBRL(monthlySummaries[redeemOpMonth]?.netCategoryValue ?? 0)} ➔{' '}
+                        {formatBRL(
+                          Math.max(0, (monthlySummaries[redeemOpMonth]?.netCategoryValue ?? 0) - parsedRedeemCents),
+                        )}
+                      </span>
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -1224,6 +1705,66 @@ export default function Investments() {
         </form>
       </Modal>
 
+      {/* Modal: Configurar Categoria Vinculada na Home */}
+      <Modal
+        isOpen={isCategoryModalOpen}
+        onClose={() => setIsCategoryModalOpen(false)}
+        maxWidth="max-w-md"
+      >
+        <h3 className="text-lg font-bold text-white">Categoria de Investimento na Home</h3>
+        <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+          Escolha qual categoria recebe automaticamente a valorização líquida do mês (<strong>Valorização − Saques</strong>).
+          Por exemplo: se valorizou R$ 4.000 e você sacou R$ 2.000, ficam R$ 2.000 na categoria.
+        </p>
+
+        <div className="mt-4 space-y-2 max-h-64 overflow-y-auto pr-1">
+          {(data.categories ?? []).map((cat) => {
+            const isSelected = linkedCat?.id === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                disabled={linkingCat}
+                onClick={() => handleSelectLinkedCategory(String(cat.id))}
+                className={`w-full flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
+                  isSelected
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                    : 'border-white/[0.08] bg-zinc-900/70 text-zinc-200 hover:bg-zinc-800'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span>{getCategoryIcon(cat.name, cat.icon)}</span>
+                  <span>{cat.name}</span>
+                </span>
+                {isSelected && <span className="text-emerald-400">✓ Vinculada</span>}
+              </button>
+            );
+          })}
+
+          {!linkedCat && (
+            <button
+              type="button"
+              disabled={linkingCat}
+              onClick={() => handleSelectLinkedCategory('create_default')}
+              className="w-full rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/20 transition"
+            >
+              + Criar e Vincular Categoria "INVESTIMENTOS"
+            </button>
+          )}
+
+          {linkedCat && (
+            <button
+              type="button"
+              disabled={linkingCat}
+              onClick={() => handleSelectLinkedCategory('none')}
+              className="w-full rounded-xl border border-white/[0.06] bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-zinc-500 hover:text-zinc-300 transition"
+            >
+              Não atribuir a nenhuma categoria
+            </button>
+          )}
+        </div>
+      </Modal>
+
       {/* Modal: Adicionar Nova Corretora */}
       <Modal
         isOpen={isAddAccountOpen}
@@ -1245,6 +1786,22 @@ export default function Investments() {
               className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold outline-none uppercase focus:border-emerald-500/60"
               required
             />
+          </div>
+
+          <div>
+            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+              Saldo Já Existente (Opcional)
+            </label>
+            <input
+              value={newAccountInitial}
+              inputMode="decimal"
+              onChange={(e) => setNewAccountInitial(formatCurrencyInput(e.target.value))}
+              placeholder="0,00"
+              className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold tabular-nums outline-none focus:border-emerald-500/60"
+            />
+            <p className="text-[10px] text-zinc-500 mt-1">
+              Se você já tinha dinheiro guardado antes deste mês, informe aqui para iniciar a base sem contar como valorização nova.
+            </p>
           </div>
 
           <div>

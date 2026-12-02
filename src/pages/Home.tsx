@@ -482,11 +482,11 @@ export default function Home() {
     return metrics.fixedCats;
   }, [metrics, fixedFilter]);
 
-  // Alertas de Teto Orçamentário (>= 80% ou estouradas)
+  // Alertas de Teto Orçamentário (>= 80% ou estouradas — exclui categoria de investimento, onde atingir meta é positivo)
   const ceilingAlerts = useMemo(() => {
     if (!data) return [];
     return data.categories
-      .filter((c) => c.budget_cents > 0 && !c.is_checked)
+      .filter((c) => c.budget_cents > 0 && !c.is_checked && !c.is_investment_category)
       .map((c) => {
         const pct = Math.round((c.spent_cents / c.budget_cents) * 100);
         const diff = c.budget_cents - c.spent_cents;
@@ -700,28 +700,41 @@ export default function Home() {
               {data.categories.map((c) => {
                 const hasBudget = c.budget_cents > 0;
                 const left = c.budget_cents - c.spent_cents;
+                const isInv = Boolean(c.is_investment_category);
+                const invYield = c.investment_yield_cents ?? 0;
+                const invWithdrawn = c.investment_withdrawn_cents ?? 0;
                 return (
                   <Link
                     key={c.id}
-                    to={`/extrato?categoria=${c.id}`}
-                    className="block rounded-2xl border border-white/10 bg-zinc-950/90 p-4 hover:border-emerald-500/40 transition"
+                    to={isInv && (c.manual_spent_cents ?? 0) === 0 ? '/investimentos' : `/extrato?categoria=${c.id}`}
+                    className={`block rounded-2xl border p-4 transition ${
+                      isInv
+                        ? 'border-emerald-500/30 bg-gradient-to-br from-zinc-950 to-emerald-950/20 hover:border-emerald-400/60'
+                        : 'border-white/10 bg-zinc-950/90 hover:border-emerald-500/40'
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="text-xl shrink-0">{getCategoryIcon(c.name, c.icon)}</span>
                         <div className="min-w-0">
                           <p className="font-extrabold text-base text-white truncate">{c.name}</p>
-                          <p className="text-xs text-zinc-400">
-                            {hasBudget
+                          <p className="text-xs text-zinc-400 truncate">
+                            {isInv && (invYield > 0 || invWithdrawn > 0)
+                              ? `Valorizou +${formatBRL(invYield)}${invWithdrawn > 0 ? ` • Sacou -${formatBRL(invWithdrawn)}` : ''}`
+                              : hasBudget
                               ? left >= 0
-                                ? `Falta gastar ${formatBRL(left)}`
+                                ? isInv
+                                  ? `Falta ${formatBRL(left)} p/ meta`
+                                  : `Falta gastar ${formatBRL(left)}`
+                                : isInv
+                                ? `Meta superada em +${formatBRL(-left)}!`
                                 : `Passou ${formatBRL(-left)} do limite`
                               : `${c.count} ${c.count === 1 ? 'gasto anotado' : 'gastos anotados'}`}
                           </p>
                         </div>
                       </div>
                       <div className="text-right shrink-0">
-                        <p className="text-base font-black text-white tabular-nums">
+                        <p className={`text-base font-black tabular-nums ${isInv ? 'text-emerald-400' : 'text-white'}`}>
                           {formatBRL(c.spent_cents)}
                         </p>
                         {hasBudget && (
@@ -1455,17 +1468,28 @@ export default function Home() {
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {displayedFixedCats.map((c) => {
+                    const isInv = Boolean(c.is_investment_category);
+                    const invYield = c.investment_yield_cents ?? 0;
+                    const invWithdrawn = c.investment_withdrawn_cents ?? 0;
                     const pct = percent(c.spent_cents, c.budget_cents);
                     const left = c.budget_cents - c.spent_cents;
-                    const isOverBudget = c.budget_cents > 0 && c.spent_cents >= c.budget_cents;
+                    const isOverBudget = !isInv && c.budget_cents > 0 && c.spent_cents >= c.budget_cents;
+                    const isInvGoalMet = isInv && c.budget_cents > 0 && c.spent_cents >= c.budget_cents;
                     const isLocked = isOverBudget && !c.is_unlocked;
                     return (
-                      <Link key={c.id} to={`/extrato?categoria=${c.id}`} className="group block" title={`Ver extrato de ${c.name}`}>
+                      <Link
+                        key={c.id}
+                        to={isInv && (c.manual_spent_cents ?? 0) === 0 ? '/investimentos' : `/extrato?categoria=${c.id}`}
+                        className="group block"
+                        title={isInv ? `Ver detalhes de ${c.name}` : `Ver extrato de ${c.name}`}
+                      >
                         <Card className={`h-full transition-all duration-200 hover:border-white/20 hover:bg-zinc-900/50 active:scale-[0.99] ${
-                          c.is_checked
+                          c.is_checked || isInvGoalMet
                             ? 'border-emerald-500/30 bg-emerald-950/[0.08]'
                             : isLocked
                             ? 'border-rose-500/40 bg-rose-950/[0.12]'
+                            : isInv
+                            ? 'border-blue-500/25 bg-blue-950/[0.06]'
                             : ''
                         }`}>
                           <div className="flex items-start justify-between gap-2">
@@ -1476,6 +1500,16 @@ export default function Home() {
                                 <p className="truncate font-bold text-zinc-100 group-hover:text-emerald-300 transition">
                                   {c.name}
                                 </p>
+                                {isInv && (
+                                  <Link
+                                    to="/investimentos"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="shrink-0 rounded-md border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25 transition"
+                                    title="Abrir Carteira de Investimentos"
+                                  >
+                                    📈 Carteira
+                                  </Link>
+                                )}
                                 {c.count > 0 && (
                                   <span className="shrink-0 rounded-full bg-zinc-900 border border-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-zinc-400">
                                     {c.count}x
@@ -1533,31 +1567,44 @@ export default function Home() {
                                   </button>
                                 )}
                               </div>
-                              {c.note && (
+                              {isInv && (invYield > 0 || invWithdrawn > 0) ? (
+                                <p className="truncate text-[11px] font-semibold text-emerald-300/90 mt-0.5">
+                                  Valorizou +{formatBRL(invYield)}
+                                  {invWithdrawn > 0 ? (
+                                    <span className="text-amber-300"> • Saques -{formatBRL(invWithdrawn)}</span>
+                                  ) : null}
+                                </p>
+                              ) : c.note ? (
                                 <p className="truncate text-[11px] text-zinc-500 mt-0.5" title={c.note}>
                                   {c.note}
                                 </p>
-                              )}
+                              ) : null}
                             </div>
-                            <span
-                              className={`shrink-0 rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${textColor(
-                                pct,
-                              )} bg-zinc-900/90 border border-white/[0.05]`}
-                            >
-                              {pct}%
-                            </span>
+                            {c.budget_cents > 0 && (
+                              <span
+                                className={`shrink-0 rounded-lg px-2 py-0.5 text-xs font-extrabold tabular-nums ${
+                                  isInv ? 'text-emerald-400' : textColor(pct)
+                                } bg-zinc-900/90 border border-white/[0.05]`}
+                              >
+                                {pct}%
+                              </span>
+                            )}
                           </div>
 
-                          <ProgressBar spent={c.spent_cents} budget={c.budget_cents} className="mt-3 h-2" />
+                          {c.budget_cents > 0 && (
+                            <ProgressBar spent={c.spent_cents} budget={c.budget_cents} className="mt-3 h-2" />
+                          )}
 
                           <div className="mt-2.5 flex items-center justify-between gap-2 text-xs flex-wrap">
                             <span className="text-zinc-300 font-semibold tabular-nums">
                               {formatBRL(c.spent_cents)}{' '}
-                              <span className="text-zinc-500 font-normal">/ {formatBRL(c.budget_cents)}</span>
+                              {c.budget_cents > 0 && (
+                                <span className="text-zinc-500 font-normal">/ {formatBRL(c.budget_cents)}</span>
+                              )}
                             </span>
                             <div className="flex items-center gap-2">
                               {/* Item 22: Botão "Sobra vira Meta" quando quitada com economia */}
-                              {c.is_checked && left > 0 && (
+                              {!isInv && c.is_checked && left > 0 && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -1573,7 +1620,11 @@ export default function Home() {
                               )}
                               <span
                                 className={`font-semibold tabular-nums ${
-                                  c.is_checked
+                                  isInv
+                                    ? left <= 0 && c.budget_cents > 0
+                                      ? 'text-emerald-400'
+                                      : 'text-blue-300'
+                                    : c.is_checked
                                     ? 'text-emerald-400'
                                     : left < 0
                                     ? 'text-red-400'
@@ -1582,7 +1633,15 @@ export default function Home() {
                                     : 'text-emerald-400/90'
                                 }`}
                               >
-                                {c.is_checked
+                                {isInv
+                                  ? c.budget_cents === 0
+                                    ? 'Líquido no mês'
+                                    : left < 0
+                                    ? `Meta batida ✓ (+${formatBRL(-left)})`
+                                    : left === 0
+                                    ? 'Meta atingida ✓'
+                                    : `Falta ${formatBRL(left)}`
+                                  : c.is_checked
                                   ? left > 0
                                     ? `Quitada ✓ (Economia ${formatBRL(left)})`
                                     : 'Quitada ✓'
@@ -1753,7 +1812,9 @@ export default function Home() {
                                   </button>
                                 </div>
                                 <p className="text-[11px] text-zinc-500">
-                                  {c.count} {c.count === 1 ? 'lançamento' : 'lançamentos'}
+                                  {c.is_investment_category && ((c.investment_yield_cents ?? 0) > 0 || (c.investment_withdrawn_cents ?? 0) > 0)
+                                    ? `Valorizou +${formatBRL(c.investment_yield_cents ?? 0)}${(c.investment_withdrawn_cents ?? 0) > 0 ? ` • Saques -${formatBRL(c.investment_withdrawn_cents ?? 0)}` : ''}`
+                                    : `${c.count} ${c.count === 1 ? 'lançamento' : 'lançamentos'}`}
                                 </p>
                               </div>
                               <div className="text-right">

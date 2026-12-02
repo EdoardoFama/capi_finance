@@ -841,6 +841,7 @@ app.delete('/admin/users/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM account_balances WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM credit_card_payments WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM credit_card_invoices WHERE user_id = ?').bind(targetId),
+    c.env.DB.prepare('DELETE FROM investment_withdrawals WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM investment_snapshots WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM investment_accounts WHERE user_id = ?').bind(targetId),
     c.env.DB.prepare('DELETE FROM incomes WHERE user_id = ?').bind(targetId),
@@ -862,6 +863,70 @@ app.delete('/admin/users/:id', async (c) => {
 
   return c.json({ ok: true });
 });
+
+// Helper para assegurar tabelas de saques de investimentos e vínculo de categoria
+async function ensureInvestmentTables(db: D1Database) {
+  try {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS investment_withdrawals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        account_id INTEGER NOT NULL REFERENCES investment_accounts(id) ON DELETE CASCADE,
+        destination_account_id TEXT NOT NULL DEFAULT 'nubank',
+        amount_cents INTEGER NOT NULL,
+        month TEXT NOT NULL,
+        withdrawn_on TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT '',
+        inflow_id INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_inv_withdrawals_user_month ON investment_withdrawals(user_id, month)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_inv_withdrawals_account ON investment_withdrawals(account_id, month)`),
+    ]);
+  } catch {
+    // Tabela já existe
+  }
+  try {
+    await db.prepare(`ALTER TABLE categories ADD COLUMN is_investment INTEGER NOT NULL DEFAULT 0`).run();
+  } catch {
+    // Coluna já existe
+  }
+}
+
+function findInvestmentCategory<T extends { id: number; name: string; is_investment?: number }>(cats: T[]): T | undefined {
+  // Se o usuário desvinculou explicitamente (-1) e nenhuma outra está com 1, respeita a escolha
+  const explicit = cats.find((c) => Number(c.is_investment) === 1);
+  if (explicit) return explicit;
+  if (cats.some((c) => Number(c.is_investment) === -1)) return undefined;
+  return (
+    cats.find((c) => /^(investimentos?|aportes?)$/i.test((c.name || '').trim())) ??
+    cats.find((c) => /investiment|aporte/i.test(c.name || ''))
+  );
+}
+
+async function ensureUserHasInvestmentCategory(db: D1Database, uid: number) {
+  await ensureInvestmentTables(db);
+  const { results: cats } = await db
+    .prepare('SELECT id, name, COALESCE(is_investment, 0) AS is_investment FROM categories WHERE user_id = ? ORDER BY sort_order, id')
+    .bind(uid)
+    .all<{ id: number; name: string; is_investment: number }>();
+
+  const existing = findInvestmentCategory(cats);
+  if (existing) return existing;
+  if (cats.some((c) => Number(c.is_investment) === -1)) return null;
+
+  // Cria automaticamente a categoria INVESTIMENTOS caso ainda não exista nenhuma correspondente
+  const created = await db
+    .prepare(
+      `INSERT INTO categories (user_id, name, budget_cents, note, sort_order, is_fixed, icon, is_investment)
+       VALUES (?, 'INVESTIMENTOS', 0, 'Valorização líquida da carteira de investimentos', (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM categories WHERE user_id = ?), 1, '📈', 1)
+       RETURNING id, name, is_investment`,
+    )
+    .bind(uid, uid)
+    .first<{ id: number; name: string; is_investment: number }>();
+
+  return created ?? null;
+}
 
 // Helper para assegurar tabelas de orçamento e ganhos mensais
 async function ensureMonthlyBudgetTables(db: D1Database) {
@@ -1776,6 +1841,7 @@ app.put('/inflows/:id', async (c) => {
 app.delete('/inflows/:id', async (c) => {
   const id = idParam(c.req.param('id'));
   const uid = c.get('userId');
+  await ensureInvestmentTables(c.env.DB);
 
   const inflow = await c.env.DB.prepare(
     `SELECT account_id, amount_cents, COALESCE(reference_month, substr(received_on, 1, 7)) AS ref_month
@@ -1785,13 +1851,37 @@ app.delete('/inflows/:id', async (c) => {
     .first<{ account_id: string; amount_cents: number; ref_month: string }>();
 
   if (inflow) {
-    await c.env.DB.batch([
+    const linkedWithdrawal = await c.env.DB.prepare(
+      'SELECT id, account_id, amount_cents, month FROM investment_withdrawals WHERE inflow_id = ? AND user_id = ?',
+    )
+      .bind(id, uid)
+      .first<{ id: number; account_id: number; amount_cents: number; month: string }>();
+
+    const stmts: D1PreparedStatement[] = [
       c.env.DB.prepare(
         `UPDATE account_balances SET initial_cents = MAX(0, initial_cents - ?)
          WHERE user_id = ? AND account_id = ? AND month = ?`,
       ).bind(inflow.amount_cents, uid, inflow.account_id, inflow.ref_month),
       c.env.DB.prepare('DELETE FROM inflows WHERE id = ? AND user_id = ?').bind(id, uid),
-    ]);
+    ];
+
+    if (linkedWithdrawal) {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE investment_snapshots
+           SET balance_cents = balance_cents + ?, delta_cents = delta_cents + ?
+           WHERE user_id = ? AND account_id = ? AND month = ?`,
+        ).bind(linkedWithdrawal.amount_cents, linkedWithdrawal.amount_cents, uid, linkedWithdrawal.account_id, linkedWithdrawal.month),
+        c.env.DB.prepare(
+          `UPDATE investment_snapshots
+           SET balance_cents = balance_cents + ?
+           WHERE user_id = ? AND account_id = ? AND month > ?`,
+        ).bind(linkedWithdrawal.amount_cents, uid, linkedWithdrawal.account_id, linkedWithdrawal.month),
+        c.env.DB.prepare('DELETE FROM investment_withdrawals WHERE id = ? AND user_id = ?').bind(linkedWithdrawal.id, uid),
+      );
+    }
+
+    await c.env.DB.batch(stmts);
   }
   return c.json({ ok: true });
 });
@@ -2082,9 +2172,9 @@ app.get('/dashboard', async (c) => {
   const [start, end] = monthRange(month);
   const uid = c.get('userId');
 
-  await ensureMonthlyBudgetTables(c.env.DB);
+  await Promise.all([ensureMonthlyBudgetTables(c.env.DB), ensureInvestmentTables(c.env.DB)]);
 
-  const [cats, inc] = await c.env.DB.batch<Record<string, number | string>>([
+  const [cats, inc, invSnapAgg, invWithdrawAgg] = await c.env.DB.batch<Record<string, number | string>>([
     c.env.DB.prepare(
       `SELECT c.id, c.name,
               COALESCE(
@@ -2095,6 +2185,7 @@ app.get('/dashboard', async (c) => {
               ) AS budget_cents,
               c.note, c.sort_order, COALESCE(c.is_fixed, 1) AS is_fixed,
               COALESCE(c.icon, '') AS icon,
+              COALESCE(c.is_investment, 0) AS is_investment,
               COALESCE(SUM(e.amount_cents), 0) AS spent_cents, COUNT(e.id) AS count
        FROM categories c
        LEFT JOIN expenses e ON e.category_id = c.id AND e.user_id = c.user_id AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) = ?
@@ -2111,7 +2202,23 @@ app.get('/dashboard', async (c) => {
          )
        ), 0) AS total FROM incomes i WHERE i.user_id = ?`,
     ).bind(month, uid),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(delta_cents), 0) AS net_delta_cents
+       FROM investment_snapshots
+       WHERE user_id = ? AND month = ?`,
+    ).bind(uid, month),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(amount_cents), 0) AS withdrawn_cents
+       FROM investment_withdrawals
+       WHERE user_id = ? AND month = ?`,
+    ).bind(uid, month),
   ]);
+
+  // Cálculo da valorização bruta vs saques de investimentos no mês
+  const invNetDeltaRaw = Number(invSnapAgg.results[0]?.net_delta_cents ?? 0);
+  const invWithdrawnCents = Number(invWithdrawAgg.results[0]?.withdrawn_cents ?? 0);
+  const invYieldCents = Math.max(0, invNetDeltaRaw + invWithdrawnCents);
+  const invNetCategoryCents = Math.max(0, invYieldCents - invWithdrawnCents);
 
   // Busca marcações de categorias quitadas e desbloqueadas no mês
   const { results: checkRows } = await c.env.DB.prepare(
@@ -2122,7 +2229,7 @@ app.get('/dashboard', async (c) => {
   const checkedSet = new Set(checkRows.filter((r) => r.is_checked === 1).map((r) => r.category_id));
   const unlockedSet = new Set(checkRows.filter((r) => r.is_unlocked === 1).map((r) => r.category_id));
 
-  const rawCats = cats.results as unknown as {
+  type RawDashCat = {
     id: number;
     name: string;
     budget_cents: number;
@@ -2130,14 +2237,49 @@ app.get('/dashboard', async (c) => {
     sort_order: number;
     is_fixed: number;
     icon: string;
+    is_investment: number;
     spent_cents: number;
     count: number;
-  }[];
-  const categories = rawCats.map((cat) => ({
-    ...cat,
-    is_checked: checkedSet.has(cat.id),
-    is_unlocked: unlockedSet.has(cat.id),
-  }));
+  };
+  const rawCats = [...(cats.results as unknown as RawDashCat[])];
+
+  // Se houve movimentação de investimentos e o usuário ainda não tem categoria de investimentos (nem desvinculou), cria automaticamente
+  let invTargetCat = findInvestmentCategory(rawCats);
+  if (!invTargetCat && (invYieldCents > 0 || invWithdrawnCents > 0) && !rawCats.some((rc) => Number(rc.is_investment) === -1)) {
+    const autoCreated = await ensureUserHasInvestmentCategory(c.env.DB, uid);
+    if (autoCreated) {
+      const newRaw: RawDashCat = {
+        id: autoCreated.id,
+        name: autoCreated.name,
+        budget_cents: 0,
+        note: 'Valorização líquida da carteira de investimentos',
+        sort_order: rawCats.length + 1,
+        is_fixed: 1,
+        icon: '📈',
+        is_investment: 1,
+        spent_cents: 0,
+        count: 0,
+      };
+      rawCats.push(newRaw);
+      invTargetCat = newRaw;
+    }
+  }
+
+  const categories = rawCats.map((cat) => {
+    const isInv = invTargetCat ? cat.id === invTargetCat.id : false;
+    const manualSpent = Number(cat.spent_cents || 0);
+    return {
+      ...cat,
+      manual_spent_cents: manualSpent,
+      spent_cents: isInv ? manualSpent + invNetCategoryCents : manualSpent,
+      is_investment_category: isInv,
+      investment_yield_cents: isInv ? invYieldCents : 0,
+      investment_withdrawn_cents: isInv ? invWithdrawnCents : 0,
+      investment_net_cents: isInv ? invNetCategoryCents : 0,
+      is_checked: checkedSet.has(cat.id),
+      is_unlocked: unlockedSet.has(cat.id),
+    };
+  });
 
   // 1. Balances definidos pelo usuário: o saldo é "encadeado" entre meses.
   //    Para o mês consultado usa-se a linha mais recente com month <= mês consultado
@@ -2200,8 +2342,21 @@ app.get('/dashboard', async (c) => {
   const variableCats = categories.filter((c) => c.is_fixed === 0);
 
   const fixedBudgetCents = fixedCats.reduce((s, x) => s + x.budget_cents, 0);
-  const fixedSpentCents = fixedCats.reduce((s, x) => s + x.spent_cents, 0);
-  const variableSpentCents = variableCats.reduce((s, x) => s + x.spent_cents, 0);
+  // Para a categoria de investimento, contribui no totalizador de fixos até o teto planejado (se houver teto > 0) para não distorcer "Excedeu" quando a carteira valoriza acima da meta; no card da categoria o valor integral aparece normalmente
+  const fixedSpentCents = fixedCats.reduce((s, x) => {
+    if (x.is_investment_category) {
+      if (x.budget_cents > 0) {
+        return s + Math.min(x.spent_cents, x.budget_cents) + Math.max(0, x.manual_spent_cents - x.budget_cents);
+      }
+      return s + x.manual_spent_cents;
+    }
+    return s + x.spent_cents;
+  }, 0);
+  // Se a categoria de investimentos for variável, valorização da carteira não consome o saldo livre "Por Fora"
+  const variableSpentCents = variableCats.reduce(
+    (s, x) => s + (x.is_investment_category ? x.manual_spent_cents : x.spent_cents),
+    0,
+  );
 
   const porForaBudgetCents = totalIncomeCents - fixedBudgetCents;
   const porForaSpentCents = variableSpentCents;
@@ -2286,6 +2441,13 @@ app.get('/dashboard', async (c) => {
     top_expenses: topExpRows.results,
     daily_heatmap: heatmapRows.results,
     savings_goals: goalsRows.results,
+    investment_summary: {
+      category_id: invTargetCat?.id ?? null,
+      category_name: invTargetCat?.name ?? null,
+      yield_cents: invYieldCents,
+      withdrawn_cents: invWithdrawnCents,
+      net_cents: invNetCategoryCents,
+    },
   });
 });
 
@@ -2514,25 +2676,112 @@ app.delete('/accounts/:id', async (c) => {
 // ---------- investimentos ----------
 app.get('/investments', async (c) => {
   const uid = c.get('userId');
+  await ensureInvestmentTables(c.env.DB);
 
-  // Buscar contas
-  const { results: accounts } = await c.env.DB.prepare(
-    'SELECT id, name, color, sort_order FROM investment_accounts WHERE user_id = ? ORDER BY sort_order, id',
-  )
-    .bind(uid)
-    .all<{ id: number; name: string; color: string; sort_order: number }>();
+  const [accRes, snapRes, withdrawRes, catRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'SELECT id, name, color, sort_order FROM investment_accounts WHERE user_id = ? ORDER BY sort_order, id',
+    ).bind(uid),
+    c.env.DB.prepare(
+      'SELECT account_id, month, balance_cents, delta_cents FROM investment_snapshots WHERE user_id = ? ORDER BY month ASC',
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT w.id, w.account_id, a.name AS account_name, a.color AS account_color,
+              w.destination_account_id, w.amount_cents, w.month, w.withdrawn_on, w.note, w.inflow_id, w.created_at
+       FROM investment_withdrawals w
+       JOIN investment_accounts a ON a.id = w.account_id AND a.user_id = w.user_id
+       WHERE w.user_id = ?
+       ORDER BY w.withdrawn_on DESC, w.id DESC`,
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT id, name, budget_cents, COALESCE(is_fixed, 1) AS is_fixed, COALESCE(icon, '') AS icon, COALESCE(is_investment, 0) AS is_investment
+       FROM categories WHERE user_id = ? ORDER BY is_fixed DESC, sort_order, id`,
+    ).bind(uid),
+  ]);
 
-  // Buscar todos os snapshots
-  const { results: snapshots } = await c.env.DB.prepare(
-    'SELECT account_id, month, balance_cents, delta_cents FROM investment_snapshots WHERE user_id = ? ORDER BY month ASC',
-  )
-    .bind(uid)
-    .all<{ account_id: number; month: string; balance_cents: number; delta_cents: number }>();
+  const accounts = accRes.results as { id: number; name: string; color: string; sort_order: number }[];
+  const rawSnapshots = snapRes.results as { account_id: number; month: string; balance_cents: number; delta_cents: number }[];
+  const withdrawals = withdrawRes.results as {
+    id: number;
+    account_id: number;
+    account_name: string;
+    account_color: string;
+    destination_account_id: string;
+    amount_cents: number;
+    month: string;
+    withdrawn_on: string;
+    note: string;
+    inflow_id: number | null;
+    created_at: string;
+  }[];
+  const allCats = catRes.results as {
+    id: number;
+    name: string;
+    budget_cents: number;
+    is_fixed: number;
+    icon: string;
+    is_investment: number;
+  }[];
+
+  // Mapa de saques agrupados por (account_id, month)
+  const withdrawMap = new Map<string, number>();
+  for (const w of withdrawals) {
+    const key = `${w.account_id}_${w.month}`;
+    withdrawMap.set(key, (withdrawMap.get(key) ?? 0) + Number(w.amount_cents || 0));
+  }
+
+  const snapshots = rawSnapshots.map((s) => {
+    const withdrawnCents = withdrawMap.get(`${s.account_id}_${s.month}`) ?? 0;
+    const yieldCents = Number(s.delta_cents || 0) + withdrawnCents;
+    return {
+      ...s,
+      withdrawn_cents: withdrawnCents,
+      yield_cents: yieldCents,
+    };
+  });
+
+  const linkedCat = findInvestmentCategory(allCats) ?? null;
 
   return c.json({
     accounts,
     snapshots,
+    withdrawals,
+    linked_category: linkedCat,
+    categories: allCats,
   });
+});
+
+app.post('/investments/link-category', async (c) => {
+  const uid = c.get('userId');
+  const data = await body(c);
+  await ensureInvestmentTables(c.env.DB);
+
+  if (data.create_default === true) {
+    await c.env.DB.prepare('UPDATE categories SET is_investment = 0 WHERE user_id = ?').bind(uid).run();
+    const cat = await ensureUserHasInvestmentCategory(c.env.DB, uid);
+    if (cat) {
+      await c.env.DB.prepare('UPDATE categories SET is_investment = 1 WHERE id = ? AND user_id = ?').bind(cat.id, uid).run();
+    }
+    return c.json({ ok: true, category: cat });
+  }
+
+  if (data.category_id === null || data.category_id === 0 || data.category_id === 'none') {
+    await c.env.DB.prepare('UPDATE categories SET is_investment = -1 WHERE user_id = ?').bind(uid).run();
+    return c.json({ ok: true, category: null });
+  }
+
+  const categoryId = idParam(String(data.category_id));
+  const owned = await c.env.DB.prepare('SELECT id, name FROM categories WHERE id = ? AND user_id = ?')
+    .bind(categoryId, uid)
+    .first<{ id: number; name: string }>();
+  if (!owned) bad('Categoria não encontrada', 404);
+
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE categories SET is_investment = 0 WHERE user_id = ?').bind(uid),
+    c.env.DB.prepare('UPDATE categories SET is_investment = 1 WHERE id = ? AND user_id = ?').bind(categoryId, uid),
+  ]);
+
+  return c.json({ ok: true, category: owned });
 });
 
 app.post('/investments/snapshot', async (c) => {
@@ -2541,6 +2790,8 @@ app.post('/investments/snapshot', async (c) => {
   const accountId = idParam(String(data.account_id));
   const month = str(data.month, 'mês')!;
   if (!/^\d{4}-\d{2}$/.test(month)) bad('Formato de mês inválido (use YYYY-MM)');
+
+  await ensureUserHasInvestmentCategory(c.env.DB, uid);
 
   // PROTEÇÃO ANTI-IDOR: verifica se a corretora pertence ao usuário logado
   const ownedInvAccount = await c.env.DB.prepare(
@@ -2554,21 +2805,35 @@ app.post('/investments/snapshot', async (c) => {
   }
 
   const balance = cents(data.balance_cents, 'saldo')!;
-  let delta: number;
 
-  if (typeof data.delta_cents === 'number' && Number.isInteger(data.delta_cents) && Math.abs(data.delta_cents) <= 1_000_000_000) {
+  // Busca saldo do mês anterior mais recente
+  const prevSnap = await c.env.DB.prepare(
+    `SELECT balance_cents FROM investment_snapshots
+     WHERE user_id = ? AND account_id = ? AND month < ?
+     ORDER BY month DESC LIMIT 1`,
+  )
+    .bind(uid, accountId, month)
+    .first<{ balance_cents: number }>();
+
+  // Busca saques já realizados nesta carteira neste mês para preservar a separação entre Valorização e Saques
+  const withdrawRow = await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(amount_cents), 0) AS withdrawn_cents
+     FROM investment_withdrawals
+     WHERE user_id = ? AND account_id = ? AND month = ?`,
+  )
+    .bind(uid, accountId, month)
+    .first<{ withdrawn_cents: number }>();
+  const withdrawnInMonth = Number(withdrawRow?.withdrawn_cents ?? 0);
+
+  let delta: number;
+  if (data.is_initial === true) {
+    delta = -withdrawnInMonth;
+  } else if (prevSnap) {
+    delta = balance - prevSnap.balance_cents;
+  } else if (typeof data.delta_cents === 'number' && Number.isInteger(data.delta_cents) && Math.abs(data.delta_cents) <= 1_000_000_000) {
     delta = data.delta_cents;
   } else {
-    // Auto-calcula variação com base no snapshot do mês anterior mais recente
-    const prevSnap = await c.env.DB.prepare(
-      `SELECT balance_cents FROM investment_snapshots
-       WHERE user_id = ? AND account_id = ? AND month < ?
-       ORDER BY month DESC LIMIT 1`,
-    )
-      .bind(uid, accountId, month)
-      .first<{ balance_cents: number }>();
-
-    delta = prevSnap ? balance - prevSnap.balance_cents : 0;
+    delta = 0;
   }
 
   await c.env.DB.prepare(
@@ -2581,7 +2846,13 @@ app.post('/investments/snapshot', async (c) => {
     .bind(uid, accountId, month, balance, delta)
     .run();
 
-  return c.json({ ok: true, balance_cents: balance, delta_cents: delta });
+  return c.json({
+    ok: true,
+    balance_cents: balance,
+    delta_cents: delta,
+    withdrawn_cents: withdrawnInMonth,
+    yield_cents: delta + withdrawnInMonth,
+  });
 });
 
 app.post('/investments/redeem', async (c) => {
@@ -2589,10 +2860,13 @@ app.post('/investments/redeem', async (c) => {
   const uid = c.get('userId');
   const accountId = idParam(String(data.account_id));
   const amount = cents(data.amount_cents, 'valor de resgate', { min: 1 })!;
+  const note = str(data.note ?? '', 'observação', { required: false, max: 140 }) ?? '';
 
   const dateParam = typeof data.date === 'string' && isDate(data.date)
     ? data.date
     : new Date().toISOString().slice(0, 10);
+
+  await ensureUserHasInvestmentCategory(c.env.DB, uid);
 
   // 1. Verifica se a corretora de investimento existe e pertence ao usuário
   const invAccount = await c.env.DB.prepare(
@@ -2603,53 +2877,63 @@ app.post('/investments/redeem', async (c) => {
 
   if (!invAccount) bad('Corretora de investimento não encontrada', 404);
 
-  // 2. Busca o snapshot mais recente dessa corretora para saber o saldo real atual
-  const latestSnap = await c.env.DB.prepare(
+  const targetMonth =
+    typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month)
+      ? data.month
+      : dateParam.slice(0, 7);
+
+  // 2. Busca o snapshot do mês da operação ou herda o saldo íntegro do mês anterior mais recente
+  const currentMonthSnap = await c.env.DB.prepare(
     `SELECT month, balance_cents, delta_cents FROM investment_snapshots
-     WHERE user_id = ? AND account_id = ?
-     ORDER BY month DESC LIMIT 1`,
+     WHERE user_id = ? AND account_id = ? AND month = ?`,
   )
-    .bind(uid, accountId)
+    .bind(uid, accountId, targetMonth)
     .first<{ month: string; balance_cents: number; delta_cents: number }>();
 
-  if (!latestSnap || latestSnap.balance_cents <= 0) {
-    bad(`A corretora ${invAccount.name} não possui saldo disponível para resgate`, 400);
-  }
+  let baseBalance = 0;
+  let baseDelta = 0;
 
-  // Verifica se foi solicitado um mês específico que tenha saldo suficiente
-  const requestedMonth = typeof data.snapshot_month === 'string' && /^\d{4}-\d{2}$/.test(data.snapshot_month)
-    ? data.snapshot_month
-    : typeof data.month === 'string' && /^\d{4}-\d{2}$/.test(data.month)
-      ? data.month
-      : undefined;
-
-  let snapToUpdate = latestSnap;
-
-  if (requestedMonth) {
-    const specifiedSnap = await c.env.DB.prepare(
-      `SELECT month, balance_cents, delta_cents FROM investment_snapshots
-       WHERE user_id = ? AND account_id = ? AND month = ?`,
+  if (currentMonthSnap) {
+    baseBalance = currentMonthSnap.balance_cents;
+    baseDelta = currentMonthSnap.delta_cents;
+  } else {
+    const prevSnap = await c.env.DB.prepare(
+      `SELECT month, balance_cents FROM investment_snapshots
+       WHERE user_id = ? AND account_id = ? AND month < ?
+       ORDER BY month DESC LIMIT 1`,
     )
-      .bind(uid, accountId, requestedMonth)
-      .first<{ month: string; balance_cents: number; delta_cents: number }>();
+      .bind(uid, accountId, targetMonth)
+      .first<{ month: string; balance_cents: number }>();
 
-    if (specifiedSnap && specifiedSnap.balance_cents >= amount) {
-      snapToUpdate = specifiedSnap;
+    if (prevSnap) {
+      baseBalance = prevSnap.balance_cents;
+      baseDelta = 0;
+    } else {
+      const latestAny = await c.env.DB.prepare(
+        `SELECT month, balance_cents FROM investment_snapshots
+         WHERE user_id = ? AND account_id = ?
+         ORDER BY month DESC LIMIT 1`,
+      )
+        .bind(uid, accountId)
+        .first<{ month: string; balance_cents: number }>();
+      baseBalance = latestAny?.balance_cents ?? 0;
+      baseDelta = 0;
     }
   }
 
-  const availableBalance = snapToUpdate.balance_cents;
+  if (baseBalance <= 0) {
+    bad(`A corretora ${invAccount.name} não possui saldo disponível para saque`, 400);
+  }
 
-  if (amount > availableBalance) {
+  if (amount > baseBalance) {
     bad(
-      `O valor a resgatar (${(amount / 100).toFixed(2).replace('.', ',')}) é maior que o saldo disponível na corretora ${invAccount.name} (${(availableBalance / 100).toFixed(2).replace('.', ',')})`,
+      `O valor a sacar (R$ ${(amount / 100).toFixed(2).replace('.', ',')}) é maior que o valor íntegro disponível na corretora ${invAccount.name} (R$ ${(baseBalance / 100).toFixed(2).replace('.', ',')})`,
       400,
     );
   }
 
-  const newBalance = snapToUpdate.balance_cents - amount;
-  const newDelta = snapToUpdate.delta_cents - amount;
-  const targetMonth = snapToUpdate.month;
+  const newBalance = baseBalance - amount;
+  const newDelta = baseDelta - amount;
 
   // 3. Determina e valida a conta de destino do usuário
   const destAccountId = await resolveUserAccountSlug(c, data.destination_account_id ?? 'nubank', uid);
@@ -2681,7 +2965,19 @@ app.post('/investments/redeem', async (c) => {
     ).bind(uid, destMonth, destAccountId, baseBal);
   }
 
-  // 4. Executa abate da corretora + crédito na conta + registro de entrada em LOTE ATÔMICO
+  const inflowDesc = note
+    ? `Saque Investimento (${invAccount.name}) - ${note}`
+    : `Saque Investimento - ${invAccount.name}`;
+
+  const createdInflow = await c.env.DB.prepare(
+    `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
+     VALUES (?, ?, ?, ?, ?)
+     RETURNING id`,
+  )
+    .bind(uid, destAccountId, amount, inflowDesc, dateParam)
+    .first<{ id: number }>();
+
+  // 4. Executa abate do valor íntegro da corretora + ajuste de meses futuros + crédito na conta + registro histórico do saque
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO investment_snapshots (user_id, account_id, month, balance_cents, delta_cents)
@@ -2690,11 +2986,16 @@ app.post('/investments/redeem', async (c) => {
          balance_cents = excluded.balance_cents,
          delta_cents = excluded.delta_cents`,
     ).bind(uid, accountId, targetMonth, newBalance, newDelta),
+    c.env.DB.prepare(
+      `UPDATE investment_snapshots
+       SET balance_cents = MAX(0, balance_cents - ?)
+       WHERE user_id = ? AND account_id = ? AND month > ?`,
+    ).bind(amount, uid, accountId, targetMonth),
     destBalanceStmt,
     c.env.DB.prepare(
-      `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).bind(uid, destAccountId, amount, `Resgate Investimento - ${invAccount.name}`, dateParam),
+      `INSERT INTO investment_withdrawals (user_id, account_id, destination_account_id, amount_cents, month, withdrawn_on, note, inflow_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(uid, accountId, destAccountId, amount, targetMonth, dateParam, note, createdInflow?.id ?? null),
   ]);
 
   return c.json({
@@ -2708,11 +3009,71 @@ app.post('/investments/redeem', async (c) => {
   });
 });
 
+app.delete('/investments/withdrawals/:id', async (c) => {
+  const uid = c.get('userId');
+  const id = idParam(c.req.param('id'));
+  await ensureInvestmentTables(c.env.DB);
+
+  const withdrawal = await c.env.DB.prepare(
+    `SELECT id, account_id, destination_account_id, amount_cents, month, withdrawn_on, inflow_id
+     FROM investment_withdrawals
+     WHERE id = ? AND user_id = ?`,
+  )
+    .bind(id, uid)
+    .first<{
+      id: number;
+      account_id: number;
+      destination_account_id: string;
+      amount_cents: number;
+      month: string;
+      withdrawn_on: string;
+      inflow_id: number | null;
+    }>();
+
+  if (!withdrawal) bad('Registro de saque não encontrado', 404);
+
+  const stmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `UPDATE investment_snapshots
+       SET balance_cents = balance_cents + ?, delta_cents = delta_cents + ?
+       WHERE user_id = ? AND account_id = ? AND month = ?`,
+    ).bind(withdrawal.amount_cents, withdrawal.amount_cents, uid, withdrawal.account_id, withdrawal.month),
+    c.env.DB.prepare(
+      `UPDATE investment_snapshots
+       SET balance_cents = balance_cents + ?
+       WHERE user_id = ? AND account_id = ? AND month > ?`,
+    ).bind(withdrawal.amount_cents, uid, withdrawal.account_id, withdrawal.month),
+    c.env.DB.prepare('DELETE FROM investment_withdrawals WHERE id = ? AND user_id = ?').bind(id, uid),
+  ];
+
+  if (withdrawal.inflow_id) {
+    const existingInf = await c.env.DB.prepare(
+      `SELECT id, account_id, COALESCE(reference_month, substr(received_on, 1, 7)) AS ref_month
+       FROM inflows WHERE id = ? AND user_id = ?`,
+    )
+      .bind(withdrawal.inflow_id, uid)
+      .first<{ id: number; account_id: string; ref_month: string }>();
+    if (existingInf) {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE account_balances SET initial_cents = MAX(0, initial_cents - ?)
+           WHERE user_id = ? AND account_id = ? AND month = ?`,
+        ).bind(withdrawal.amount_cents, uid, existingInf.account_id, existingInf.ref_month),
+        c.env.DB.prepare('DELETE FROM inflows WHERE id = ? AND user_id = ?').bind(existingInf.id, uid),
+      );
+    }
+  }
+
+  await c.env.DB.batch(stmts);
+  return c.json({ ok: true });
+});
+
 app.post('/investments/accounts', async (c) => {
   const data = await body(c);
   const uid = c.get('userId');
   const name = str(data.name, 'nome')!.toUpperCase();
   const color = validHexColor(data.color, '#10b981');
+  const initialBalance = data.initial_balance_cents !== undefined ? cents(data.initial_balance_cents, 'saldo inicial', { required: false }) : null;
 
   const row = await guardUnique(() =>
     c.env.DB.prepare(
@@ -2721,8 +3082,28 @@ app.post('/investments/accounts', async (c) => {
        RETURNING id, name, color, sort_order`,
     )
       .bind(uid, name, color, uid)
-      .first(),
+      .first<{ id: number; name: string; color: string; sort_order: number }>(),
   );
+
+  if (row && initialBalance && initialBalance > 0) {
+    const now = new Date();
+    const currY = now.getUTCFullYear();
+    const currM = now.getUTCMonth() + 1;
+    const currMonthStr = `${currY}-${String(currM).padStart(2, '0')}`;
+    const prevDate = new Date(Date.UTC(currY, currM - 2, 1));
+    const prevMonthStr = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO investment_snapshots (user_id, account_id, month, balance_cents, delta_cents)
+         VALUES (?, ?, ?, ?, 0)`,
+      ).bind(uid, row.id, prevMonthStr, initialBalance),
+      c.env.DB.prepare(
+        `INSERT OR IGNORE INTO investment_snapshots (user_id, account_id, month, balance_cents, delta_cents)
+         VALUES (?, ?, ?, ?, 0)`,
+      ).bind(uid, row.id, currMonthStr, initialBalance),
+    ]);
+  }
 
   return c.json(row, 201);
 });
@@ -2756,8 +3137,9 @@ app.delete('/investments/accounts/:id', async (c) => {
 
   if (!acc) bad('Corretora não encontrada', 404);
 
-  // Remove snapshots e corretora em lote atômico
+  // Remove saques, snapshots e corretora em lote atômico
   await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM investment_withdrawals WHERE account_id = ? AND user_id = ?').bind(id, uid),
     c.env.DB.prepare('DELETE FROM investment_snapshots WHERE account_id = ? AND user_id = ?').bind(id, uid),
     c.env.DB.prepare('DELETE FROM investment_accounts WHERE id = ? AND user_id = ?').bind(id, uid),
   ]);

@@ -7,6 +7,7 @@ import {
   getCategoryIcon,
   getExpensesRange,
   type Category,
+  type Dashboard,
   type Expense,
   type Inflow,
   type InvoicePayment,
@@ -103,6 +104,7 @@ export default function History() {
   const [invoicePayments, setInvoicePayments] = useState<InvoicePayment[] | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [userAccounts, setUserAccounts] = useState<UserAccount[]>([]);
+  const [invSummary, setInvSummary] = useState<Dashboard['investment_summary'] | null>(null);
 
   // Filtros Combinados (Itens 20, 41, 44, 46)
   const initialCategory = searchParams.get('categoria') || 'all';
@@ -209,18 +211,20 @@ export default function History() {
 
   const load = useCallback(async () => {
     try {
-      const [e, inf, invPays, c, accs] = await Promise.all([
+      const [e, inf, invPays, c, accs, dashData] = await Promise.all([
         api<Expense[]>(`/expenses?month=${month}`),
         api<Inflow[]>(`/inflows?month=${month}`),
         api<InvoicePayment[]>(`/credit-card/payments?month=${month}`).catch(() => []),
         api<Category[]>('/categories'),
         api<UserAccount[]>('/accounts').catch(() => []),
+        api<Dashboard>(`/dashboard?month=${month}`).catch(() => null),
       ]);
       setExpenses(e);
       setInflows(inf);
       setInvoicePayments(invPays);
       setCategories(c);
       setUserAccounts(accs);
+      setInvSummary(dashData?.investment_summary ?? null);
     } catch (err) {
       toast((err as Error).message, 'error');
     }
@@ -422,6 +426,14 @@ export default function History() {
         map.set(name, { amount: exp.amount_cents, id: exp.category_id });
       }
     }
+    if (invSummary && invSummary.category_id && invSummary.category_name && invSummary.net_cents > 0) {
+      const prev = map.get(invSummary.category_name);
+      if (prev) {
+        prev.amount += invSummary.net_cents;
+      } else {
+        map.set(invSummary.category_name, { amount: invSummary.net_cents, id: invSummary.category_id });
+      }
+    }
     return [...map.entries()]
       .map(([name, data]) => {
         const isSelected = String(selectedCategory) === String(data.id);
@@ -449,7 +461,7 @@ export default function History() {
         };
       })
       .sort((a, b) => b.amount_cents - a.amount_cents);
-  }, [expenses, selectedCategory, listCollapse, handleCategorySelect]);
+  }, [expenses, invSummary, selectedCategory, listCollapse, handleCategorySelect]);
 
   // Agrupamento por dia (ordenado do mais recente pro mais antigo)
   const grouped = useMemo(() => {
@@ -1010,6 +1022,51 @@ export default function History() {
           </>
         )}
       </Card>
+
+      {/* Resumo de Valorização Líquida quando a Categoria de Investimento está filtrada */}
+      {invSummary &&
+        invSummary.category_id &&
+        String(selectedCategory) === String(invSummary.category_id) && (
+          <Card className="border-emerald-500/30 bg-gradient-to-br from-zinc-950 to-emerald-950/20 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                  📈 Sincronizado com Carteira de Investimentos
+                </span>
+                <h3 className="text-sm font-extrabold text-white mt-1">
+                  Balanço de Investimentos em {monthLabel(month)}
+                </h3>
+              </div>
+              <Link
+                to="/investimentos"
+                className="rounded-xl bg-emerald-400 px-3.5 py-2 text-xs font-extrabold text-black hover:bg-emerald-300 transition"
+              >
+                Abrir Carteira →
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="rounded-xl border border-white/[0.06] bg-zinc-900/60 p-3">
+                <span className="text-[10px] font-bold uppercase text-zinc-400 block">Valorizou no Mês</span>
+                <p className="text-base font-black text-emerald-400 tabular-nums mt-0.5">
+                  +{formatBRL(invSummary.yield_cents)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-white/[0.06] bg-zinc-900/60 p-3">
+                <span className="text-[10px] font-bold uppercase text-zinc-400 block">Saques Realizados</span>
+                <p className="text-base font-black text-amber-300 tabular-nums mt-0.5">
+                  {invSummary.withdrawn_cents > 0 ? `-${formatBRL(invSummary.withdrawn_cents)}` : formatBRL(0)}
+                </p>
+              </div>
+              <div className="rounded-xl border border-blue-500/25 bg-blue-950/20 p-3">
+                <span className="text-[10px] font-bold uppercase text-blue-300 block">Líquido na Categoria</span>
+                <p className="text-base font-black text-blue-300 tabular-nums mt-0.5">
+                  {formatBRL(invSummary.net_cents)}
+                </p>
+              </div>
+            </div>
+          </Card>
+        )}
 
       {/* Lista do Extrato */}
       {listCollapse.isOpen && (

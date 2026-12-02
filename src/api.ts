@@ -195,10 +195,15 @@ export type Expense = {
 
 export type DashboardCategory = Category & {
   spent_cents: number;
+  manual_spent_cents?: number;
   count: number;
   is_fixed: number;
   is_checked?: boolean;
   is_unlocked?: boolean;
+  is_investment_category?: boolean;
+  investment_yield_cents?: number;
+  investment_withdrawn_cents?: number;
+  investment_net_cents?: number;
   icon?: string;
 };
 
@@ -239,6 +244,13 @@ export type Dashboard = {
   top_expenses?: Expense[];
   daily_heatmap?: { date: string; total_cents: number; count: number }[];
   savings_goals?: SavingsGoal[];
+  investment_summary?: {
+    category_id: number | null;
+    category_name: string | null;
+    yield_cents: number;
+    withdrawn_cents: number;
+    net_cents: number;
+  };
 };
 
 export type MonthlyAnalyticsItem = {
@@ -264,11 +276,39 @@ export type InvestmentSnapshot = {
   month: string;
   balance_cents: number;
   delta_cents: number;
+  withdrawn_cents?: number;
+  yield_cents?: number;
+};
+
+export type InvestmentWithdrawal = {
+  id: number;
+  account_id: number;
+  account_name: string;
+  account_color: string;
+  destination_account_id: string;
+  amount_cents: number;
+  month: string;
+  withdrawn_on: string;
+  note: string;
+  inflow_id: number | null;
+  created_at: string;
+};
+
+export type LinkedInvestmentCategory = {
+  id: number;
+  name: string;
+  budget_cents: number;
+  is_fixed: number;
+  icon: string;
+  is_investment: number;
 };
 
 export type InvestmentsData = {
   accounts: InvestmentAccount[];
   snapshots: InvestmentSnapshot[];
+  withdrawals?: InvestmentWithdrawal[];
+  linked_category?: LinkedInvestmentCategory | null;
+  categories?: LinkedInvestmentCategory[];
 };
 
 export type CreditCardInvoice = {
@@ -399,6 +439,15 @@ export const copyPreviousBudget = (targetMonth: string) =>
   api<{ ok: boolean; target_month: string; from_month: string }>('/budget/copy-previous', {
     method: 'POST',
     body: { target_month: targetMonth },
+  });
+
+export const deleteInvestmentWithdrawal = (id: number) =>
+  api<{ ok: boolean }>(`/investments/withdrawals/${id}`, { method: 'DELETE' });
+
+export const linkInvestmentCategory = (payload: { category_id?: number | null; create_default?: boolean }) =>
+  api<{ ok: boolean; category: { id: number; name: string } | null }>('/investments/link-category', {
+    method: 'POST',
+    body: payload,
   });
 
 export const batchUpdateCategory = (ids: number[], category_id: number) =>
