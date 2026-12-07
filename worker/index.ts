@@ -1721,6 +1721,70 @@ app.get('/inflows', async (c) => {
   return c.json(results);
 });
 
+/**
+ * Calcula a base para "abrir" um novo mês de saldo a partir do mês anterior encadeado.
+ *
+ * O saldo exibido é `initial_cents - gastos (não-crédito) criados após updated_at`, contando
+ * gastos desde o mês-base. Ao criar a linha de um mês novo, precisamos "consolidar" no
+ * initial_cents os gastos do(s) mês(es) anterior(es) que ainda estavam sendo abatidos
+ * dinamicamente — caso contrário eles "somem" e o saldo sobe sozinho.
+ * Mantemos o mesmo updated_at da linha anterior para que os gastos do novo mês
+ * continuem sendo abatidos exatamente como antes.
+ */
+async function carryForwardAccountBase(
+  db: D1Database,
+  uid: number,
+  accountId: string,
+  month: string,
+): Promise<{ initial_cents: number; updated_at: string | null }> {
+  const prev = await db
+    .prepare(
+      `SELECT initial_cents, updated_at, month FROM account_balances
+       WHERE user_id = ? AND account_id = ? AND month < ?
+       ORDER BY month DESC, updated_at DESC LIMIT 1`,
+    )
+    .bind(uid, accountId, month)
+    .first<{ initial_cents: number; updated_at: string; month: string }>();
+  if (!prev) return { initial_cents: 0, updated_at: null };
+
+  let base = prev.initial_cents;
+  if (prev.initial_cents > 0 && prev.updated_at) {
+    const row = await db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS total
+         FROM expenses
+         WHERE user_id = ?
+           AND account_id = ?
+           AND payment_method != 'credit'
+           AND spent_on >= ?
+           AND spent_on < ?
+           AND created_at >= ?`,
+      )
+      .bind(uid, accountId, `${prev.month}-01`, `${month}-01`, prev.updated_at)
+      .first<{ total: number }>();
+    base = Math.max(0, base - (row?.total ?? 0));
+  }
+  return { initial_cents: base, updated_at: prev.updated_at };
+}
+
+/** Statement de INSERT de um novo mês de saldo, já consolidando o mês anterior + delta. */
+async function buildNewMonthBalanceInsert(
+  db: D1Database,
+  uid: number,
+  accountId: string,
+  month: string,
+  deltaCents: number,
+): Promise<D1PreparedStatement> {
+  const prev = await carryForwardAccountBase(db, uid, accountId, month);
+  const base = Math.max(0, prev.initial_cents + deltaCents);
+  return db
+    .prepare(
+      `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
+       VALUES (?, ?, ?, ?, COALESCE(?, datetime('now')))`,
+    )
+    .bind(uid, month, accountId, base, prev.updated_at);
+}
+
 async function buildAccountBalanceDeltaStmt(
   db: D1Database,
   uid: number,
@@ -1738,17 +1802,7 @@ async function buildAccountBalanceDeltaStmt(
       .prepare(`UPDATE account_balances SET initial_cents = MAX(0, initial_cents + ?) WHERE id = ? AND user_id = ?`)
       .bind(deltaCents, existing.id, uid);
   }
-  const prev = await db
-    .prepare(`SELECT initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? AND month <= ? ORDER BY month DESC, updated_at DESC LIMIT 1`)
-    .bind(uid, accountId, month)
-    .first<{ initial_cents: number }>();
-  const base = Math.max(0, (prev?.initial_cents ?? 0) + deltaCents);
-  return db
-    .prepare(
-      `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'))`,
-    )
-    .bind(uid, month, accountId, base);
+  return buildNewMonthBalanceInsert(db, uid, accountId, month, deltaCents);
 }
 
 app.post('/inflows', async (c) => {
@@ -2948,21 +3002,12 @@ app.post('/investments/redeem', async (c) => {
 
   let destBalanceStmt: D1PreparedStatement;
   if (destBal) {
+    // Não altera updated_at: isso faria os gastos já abatidos dinamicamente "sumirem" do saldo.
     destBalanceStmt = c.env.DB.prepare(
-      `UPDATE account_balances SET initial_cents = initial_cents + ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?`,
+      `UPDATE account_balances SET initial_cents = initial_cents + ? WHERE id = ? AND user_id = ?`,
     ).bind(amount, destBal.id, uid);
   } else {
-    const prevDest = await c.env.DB.prepare(
-      `SELECT initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? ORDER BY updated_at DESC LIMIT 1`,
-    )
-      .bind(uid, destAccountId)
-      .first<{ initial_cents: number }>();
-
-    const baseBal = (prevDest?.initial_cents ?? 0) + amount;
-    destBalanceStmt = c.env.DB.prepare(
-      `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'))`,
-    ).bind(uid, destMonth, destAccountId, baseBal);
+    destBalanceStmt = await buildNewMonthBalanceInsert(c.env.DB, uid, destAccountId, destMonth, amount);
   }
 
   const inflowDesc = note
@@ -3935,17 +3980,7 @@ app.post('/integrations/nubank', async (c) => {
         `UPDATE account_balances SET initial_cents = initial_cents + ? WHERE id = ? AND user_id = ?`,
       ).bind(parsed.amount_cents, existingBalance.id, user.id);
     } else {
-      const prev = await c.env.DB.prepare(
-        `SELECT initial_cents FROM account_balances WHERE user_id = ? AND account_id = 'nubank' ORDER BY updated_at DESC LIMIT 1`,
-      )
-        .bind(user.id)
-        .first<{ initial_cents: number }>();
-
-      const base = (prev?.initial_cents ?? 0) + parsed.amount_cents;
-      balanceStmt = c.env.DB.prepare(
-        `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
-         VALUES (?, ?, 'nubank', ?, datetime('now'))`,
-      ).bind(user.id, inflowMonth, base);
+      balanceStmt = await buildNewMonthBalanceInsert(c.env.DB, user.id, 'nubank', inflowMonth, parsed.amount_cents);
     }
 
     const [insertRes] = await c.env.DB.batch([
