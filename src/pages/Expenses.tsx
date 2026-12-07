@@ -31,6 +31,7 @@ import {
 } from '../components/ui';
 import EditExpenseModal from '../components/EditExpenseModal';
 import EditInflowModal from '../components/EditInflowModal';
+import { markPendingCeilingCheck, notifyCeilingAlerts } from '../notifications';
 
 type EntryType = 'expense' | 'inflow';
 
@@ -90,7 +91,7 @@ export default function Expenses() {
   const [listFilter, setListFilter] = useState<'all' | 'expense' | 'inflow'>('all');
   const recentCollapse = useCollapsible('expenses_recent', true);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { isAfterMutation?: boolean }) => {
     const [d, e, inf] = await Promise.all([
       api<Dashboard>(`/dashboard?month=${month}`),
       api<Expense[]>(`/expenses?month=${month}`),
@@ -99,6 +100,7 @@ export default function Expenses() {
     setDash(d);
     setExpenses(e);
     setInflows(inf);
+    notifyCeilingAlerts(d.categories, month, opts);
   }, [month]);
 
   useEffect(() => {
@@ -230,8 +232,12 @@ export default function Expenses() {
       }
       setInstallments(1);
 
-      if (expenseRefMonth !== month) setMonth(expenseRefMonth);
-      else await load();
+      if (expenseRefMonth !== month) {
+        markPendingCeilingCheck(expenseRefMonth);
+        setMonth(expenseRefMonth);
+      } else {
+        await load({ isAfterMutation: true });
+      }
     } catch (err) {
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
         enqueueOfflineExpense(payload);
@@ -1347,7 +1353,7 @@ export default function Expenses() {
         categories={dash?.categories ?? []}
         isOpen={Boolean(editingExpense)}
         onClose={() => setEditingExpense(null)}
-        onSaved={load}
+        onSaved={() => load({ isAfterMutation: true })}
       />
       <EditInflowModal
         inflow={editingInflow}

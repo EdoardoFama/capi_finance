@@ -1,4 +1,4 @@
-import { formatBRL } from './format';
+import { currentMonth, formatBRL } from './format';
 import { api, type DashboardCategory, type Reminder } from './api';
 
 export function isNotificationSupported(): boolean {
@@ -205,33 +205,88 @@ export function scheduleEveningReminder() {
   } catch {}
 }
 
-/** Item 25: Alerta Push quando Categoria atingir 80% ou 100% do Teto */
-export function notifyCeilingAlerts(categories: DashboardCategory[], month: string) {
-  if (!isNotificationSupported() || Notification.permission !== 'granted') return;
+const CEILING_STORAGE_PREFIX = 'capi:ceiling_levels:v2:';
+const PENDING_MUTATION_MONTH_KEY = 'capi:ceiling_pending_mutation_month';
+
+type CeilingLevel = 0 | 80 | 100;
+
+/** Marca que um lançamento acabou de ser enviado para determinado mês (ex.: lançamento no próximo mês) */
+export function markPendingCeilingCheck(month: string) {
   try {
+    sessionStorage.setItem(PENDING_MUTATION_MONTH_KEY, month);
+  } catch {}
+}
+
+/**
+ * Item 25: Alerta Push quando Categoria atingir 80% ou 100% do Teto.
+ * Persiste o nível de cada categoria em localStorage para NUNCA reenviar alertas antigos
+ * ao abrir o app — dispara somente quando houver uma transição real (novidade: 0 -> 80, 0 -> 100 ou 80 -> 100).
+ */
+export function notifyCeilingAlerts(
+  categories: DashboardCategory[],
+  month: string,
+  opts?: { isAfterMutation?: boolean },
+) {
+  try {
+    // Nunca dispara alertas ao navegar por meses passados no seletor de mês
+    if (month < currentMonth()) return;
+
+    const storageKey = `${CEILING_STORAGE_PREFIX}${month}`;
+    const rawStored = localStorage.getItem(storageKey);
+
+    let pendingMonth: string | null = null;
+    try {
+      pendingMonth = sessionStorage.getItem(PENDING_MUTATION_MONTH_KEY);
+      if (pendingMonth === month) {
+        sessionStorage.removeItem(PENDING_MUTATION_MONTH_KEY);
+      }
+    } catch {}
+
+    const isAfterMutation = Boolean(opts?.isAfterMutation || pendingMonth === month);
+    const hasBaseline = rawStored !== null;
+    const prevLevels: Record<string, CeilingLevel> = hasBaseline ? JSON.parse(rawStored!) : {};
+    const nextLevels: Record<string, CeilingLevel> = { ...prevLevels };
+
+    const canNotify = isNotificationSupported() && Notification.permission === 'granted';
+
     categories.forEach((c) => {
-      if (c.budget_cents <= 0 || c.is_checked) return;
+      // Ignora categorias sem meta ou a categoria de investimento (onde bater meta é positivo)
+      if (c.budget_cents <= 0 || c.is_investment_category) {
+        nextLevels[String(c.id)] = 0;
+        return;
+      }
+
       const pct = Math.round((c.spent_cents / c.budget_cents) * 100);
-      if (pct >= 100) {
-        const key = `capi:notified_100:${month}:${c.id}`;
-        if (!sessionStorage.getItem(key)) {
-          sessionStorage.setItem(key, '1');
+      const currentLevel: CeilingLevel = pct >= 100 ? 100 : pct >= 80 ? 80 : 0;
+      const prevLevel: CeilingLevel = prevLevels[String(c.id)] ?? 0;
+
+      // Atualiza sempre o nível salvo (inclusive se o gasto caiu ou o teto aumentou, permitindo novo aviso futuro)
+      nextLevels[String(c.id)] = currentLevel;
+
+      // Se é a primeira leitura deste mês neste dispositivo (sem baseline anterior) e não veio
+      // de um lançamento recém-feito agora, apenas grava o estado atual sem reenviar alertas velhos.
+      if (!hasBaseline && !isAfterMutation) return;
+
+      // Não notifica categorias já marcadas como quitadas
+      if (c.is_checked) return;
+
+      // Só dispara quando o nível SUBIU em relação ao último estado conhecido (novidade real)
+      if (canNotify && currentLevel > prevLevel) {
+        if (currentLevel === 100) {
           sendLocalNotification(`🚨 Teto Estourado: ${c.name}`, {
             body: `A categoria ${c.name} atingiu ${pct}% da meta (${formatBRL(c.spent_cents)} / ${formatBRL(c.budget_cents)}).`,
-            tag: key,
+            tag: `capi-ceiling-100-${month}-${c.id}`,
           });
-        }
-      } else if (pct >= 80) {
-        const key = `capi:notified_80:${month}:${c.id}`;
-        if (!sessionStorage.getItem(key)) {
-          sessionStorage.setItem(key, '1');
+        } else if (currentLevel === 80) {
           sendLocalNotification(`⚠️ Atenção ao Teto: ${c.name} (${pct}%)`, {
             body: `Você já consumiu ${formatBRL(c.spent_cents)} de ${formatBRL(c.budget_cents)}. Resta ${formatBRL(c.budget_cents - c.spent_cents)}.`,
-            tag: key,
+            tag: `capi-ceiling-80-${month}-${c.id}`,
           });
         }
       }
     });
+
+    localStorage.setItem(storageKey, JSON.stringify(nextLevels));
   } catch {}
 }
 

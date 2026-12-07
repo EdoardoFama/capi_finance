@@ -14,6 +14,7 @@ import {
   type UserAccount,
 } from '../api';
 import { useMonth, useToast, useConfirm, useConfirmChoice, useViewMode } from '../context';
+import { notifyCeilingAlerts } from '../notifications';
 import { dayLabel, formatBRL, monthLabel, parseBRL, todayISO } from '../format';
 import {
   Card,
@@ -225,6 +226,9 @@ export default function History() {
       setCategories(c);
       setUserAccounts(accs);
       setInvSummary(dashData?.investment_summary ?? null);
+      if (dashData?.categories) {
+        notifyCeilingAlerts(dashData.categories, month);
+      }
     } catch (err) {
       toast((err as Error).message, 'error');
     }
