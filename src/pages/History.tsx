@@ -29,6 +29,7 @@ import {
   IconTrendingUp,
   Modal,
   MonthPicker,
+  openNativePicker,
   PageTitle,
   Spinner,
   useCollapsible,
@@ -586,6 +587,7 @@ export default function History() {
                     <input
                       type="month"
                       value={exportStartMonth}
+                      onClick={(e) => openNativePicker(e.currentTarget)}
                       onChange={(e) => setExportStartMonth(e.target.value)}
                       className="w-full rounded-lg border border-white/10 bg-black px-2 py-1 text-xs text-white"
                     />
@@ -595,6 +597,7 @@ export default function History() {
                     <input
                       type="month"
                       value={exportEndMonth}
+                      onClick={(e) => openNativePicker(e.currentTarget)}
                       onChange={(e) => setExportEndMonth(e.target.value)}
                       className="w-full rounded-lg border border-white/10 bg-black px-2 py-1 text-xs text-white"
                     />
@@ -708,6 +711,7 @@ export default function History() {
             <input
               type="date"
               value={selectedDate}
+              onClick={(e) => openNativePicker(e.currentTarget)}
               onChange={(e) => handleDateChange(e.target.value)}
               className="absolute inset-0 opacity-0 w-full h-full cursor-pointer z-10"
               title="Filtrar por dia específico no calendário"

@@ -71,6 +71,19 @@ export const IconEyeOff = (p: { className?: string }) => (
   <Svg {...p}><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" /><line x1="1" y1="1" x2="23" y2="23" /></Svg>
 );
 
+// ---------- Abertura confiável do seletor nativo de data/mês no Desktop ----------
+export function openNativePicker(el: HTMLInputElement | null) {
+  if (!el) return;
+  const picker = el as HTMLInputElement & { showPicker?: () => void };
+  if (typeof picker.showPicker === 'function') {
+    try {
+      picker.showPicker();
+    } catch {
+      // Alguns navegadores já abrem o seletor nativamente ou exigem gesto direto
+    }
+  }
+}
+
 // ---------- Seletor de mês com Calendário Direto ----------
 export function MonthPicker({ className = '' }: { className?: string }) {
   const { month, setMonth } = useMonth();
@@ -90,12 +103,19 @@ export function MonthPicker({ className = '' }: { className?: string }) {
       </button>
 
       {/* Seletor central direto com calendário de mês e ano */}
-      <div className="relative group flex flex-1 items-center justify-center gap-2 py-1 px-2.5 rounded-xl hover:bg-zinc-900/60 transition cursor-pointer select-none">
+      <div
+        onClick={() => openNativePicker(inputRef.current)}
+        className="relative group flex flex-1 items-center justify-center gap-2 py-1 px-2.5 rounded-xl hover:bg-zinc-900/60 transition cursor-pointer select-none"
+      >
         {/* Input type="month" sobreposto para acionar o calendário nativo (mês/ano) em 1 clique */}
         <input
           ref={inputRef}
           type="month"
           value={month}
+          onClick={(e) => {
+            e.stopPropagation();
+            openNativePicker(e.currentTarget);
+          }}
           onChange={(e) => {
             if (e.target.value) setMonth(e.target.value);
           }}
@@ -192,9 +212,14 @@ export const PageTitle = ({ title, subtitle }: { title: string; subtitle?: strin
 );
 
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
+  const isPicker = props.type === 'date' || props.type === 'month' || props.type === 'time';
   return (
     <input
       {...props}
+      onClick={(e) => {
+        if (isPicker) openNativePicker(e.currentTarget);
+        props.onClick?.(e);
+      }}
       className={`w-full rounded-xl border border-white/[0.08] bg-zinc-900/90 px-3.5 py-2.5 text-sm sm:text-base text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-emerald-500/60 focus:bg-zinc-900 focus:ring-2 focus:ring-emerald-500/20 ${props.className ?? ''}`}
     />
   );

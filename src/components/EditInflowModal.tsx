@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, type Inflow, type UserAccount } from '../api';
 import { formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
 import { useToast } from '../context';
-import { Modal } from './ui';
+import { Modal, openNativePicker } from './ui';
 
 type Props = {
   inflow: Inflow | null;
@@ -121,6 +121,7 @@ function EditInflowForm({
             <input
               type="date"
               value={receivedOn}
+              onClick={(e) => openNativePicker(e.currentTarget)}
               onChange={(e) => setReceivedOn(e.target.value)}
               required
               className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500/60"
@@ -137,6 +138,7 @@ function EditInflowForm({
             <input
               type="month"
               value={referenceMonth}
+              onClick={(e) => openNativePicker(e.currentTarget)}
               onChange={(e) => e.target.value && setReferenceMonth(e.target.value)}
               className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none focus:border-emerald-500/60"
             />

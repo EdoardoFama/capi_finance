@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, type Category, type Expense, type AccountId, type PaymentMethod, ACCOUNT_DEFINITIONS } from '../api';
 import { formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
 import { useToast } from '../context';
-import { CustomSelect, Modal } from './ui';
+import { CustomSelect, Modal, openNativePicker } from './ui';
 
 type Props = {
   expense: Expense | null;
@@ -147,6 +147,7 @@ function EditExpenseForm({
               <input
                 type="date"
                 value={spentOn}
+                onClick={(e) => openNativePicker(e.currentTarget)}
                 onChange={(e) => setSpentOn(e.target.value)}
                 required
                 className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500/60"
@@ -167,6 +168,7 @@ function EditExpenseForm({
                   <input
                     type="month"
                     value={referenceMonth}
+                    onClick={(e) => openNativePicker(e.currentTarget)}
                     onChange={(e) => e.target.value && setReferenceMonth(e.target.value)}
                     className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 outline-none focus:border-emerald-500/60"
                   />

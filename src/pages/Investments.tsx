@@ -25,6 +25,7 @@ import {
   IconTrendingUp,
   Modal,
   MonthPicker,
+  openNativePicker,
   PageTitle,
   Spinner,
   useCollapsible,
@@ -1372,6 +1373,7 @@ export default function Investments() {
             <input
               type="month"
               value={targetMonth}
+              onClick={(e) => openNativePicker(e.currentTarget)}
               onChange={(e) => openMonthEditor(e.target.value)}
               className="bg-zinc-900 text-xs font-bold px-2.5 py-1.5 rounded-xl border border-white/[0.1] text-zinc-200 outline-none"
             />
@@ -1628,6 +1630,7 @@ export default function Investments() {
               <input
                 type="date"
                 value={redeemDate}
+                onClick={(e) => openNativePicker(e.currentTarget)}
                 onChange={(e) => setRedeemDate(e.target.value)}
                 className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2 text-sm text-zinc-200 font-bold outline-none focus:border-amber-500/60"
                 required
