@@ -505,6 +505,9 @@ export default function Investments() {
           subtitle={`Valorização patrimonial e controle separado de saques • ${monthLabel(referenceMonth)}`}
         />
         <div className="flex flex-wrap items-center gap-2">
+          <div className="hidden 2xl:block w-64">
+            <MonthPicker />
+          </div>
           <button
             onClick={() => setIsAddAccountOpen(true)}
             className="flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-xs font-bold text-zinc-200 hover:bg-zinc-800 transition active:scale-95"
@@ -527,7 +530,9 @@ export default function Investments() {
       </div>
 
       {/* Seletor de Mês Sincronizado */}
-      <MonthPicker />
+      <div className="2xl:hidden lg:max-w-md">
+        <MonthPicker />
+      </div>
 
       {/* Cards Executivos de Resumo (4 Métricas Claras: Valor Íntegro, Valorização, Saques e Categoria) */}
       <div className="space-y-2">
@@ -640,7 +645,7 @@ export default function Investments() {
       </div>
 
       {/* SELETOR DOS DOIS MEIOS DISTINTOS: 1) Atualização de Valor | 2) Saques por Carteira */}
-      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-1.5 shadow-lg">
+      <div className="grid grid-cols-2 gap-2 rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-1.5 shadow-lg lg:max-w-xl">
         <button
           type="button"
           onClick={() => setActiveTab('valuation')}
@@ -673,9 +678,9 @@ export default function Investments() {
 
       {/* ================= MEIO 2: PAINEL DEDICADO DE SAQUES POR CARTEIRA ================= */}
       {activeTab === 'withdrawals' ? (
-        <div className="space-y-5">
+        <div className="space-y-5 xl:space-y-0 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start">
           {/* Resumo de Saques Evidenciado em Cada Carteira */}
-          <div className="space-y-3">
+          <div className="xl:col-span-7 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-extrabold text-white">
@@ -699,7 +704,7 @@ export default function Investments() {
                 Cadastre uma corretora primeiro para registrar saques.
               </Card>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-2 2xl:grid-cols-3 gap-3.5">
                 {data.accounts.map((acc) => {
                   const intactBal = getAccountBalanceAtMonth(acc.id, referenceMonth);
                   const snap = snapshotMap.get(`${acc.id}_${referenceMonth}`);
@@ -788,7 +793,7 @@ export default function Investments() {
           </div>
 
           {/* Histórico Detalhado de Saques Realizados */}
-          <Card className="space-y-3">
+          <Card className="xl:col-span-5 xl:sticky xl:top-6 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
               <div>
                 <h3 className="text-sm font-extrabold text-white">Histórico de Saques Realizados</h3>
@@ -896,7 +901,7 @@ export default function Investments() {
               </button>
             </Card>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3.5">
               {data.accounts.map((acc) => {
                 const currentBal = getAccountBalanceAtMonth(acc.id, referenceMonth);
                 const snap = snapshotMap.get(`${acc.id}_${referenceMonth}`);

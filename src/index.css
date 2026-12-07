@@ -22,6 +22,15 @@ body {
   overflow-x: hidden;
 }
 
+/* No Desktop (>= 1024px), usa overflow-x: clip para permitir painéis sticky e sidebar fixa mesmo com filtros de tema */
+@media (min-width: 1024px) {
+  html,
+  body,
+  #root {
+    overflow-x: clip;
+  }
+}
+
 body {
   @apply bg-[#060609] text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200;
   color-scheme: dark;

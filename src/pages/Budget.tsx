@@ -791,18 +791,23 @@ export default function Budget() {
         )}
       </div>
 
+      {/* WORKSPACE DO ORÇAMENTO: RENDAS & GRÁFICO À ESQUERDA + CATEGORIAS & METAS À DIREITA NO DESKTOP */}
+      <div className="space-y-5 xl:space-y-0 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start">
+      <div className="xl:col-span-5 xl:sticky xl:top-6 flex flex-col gap-5">
       {/* Dashboard de Distribuição do Orçamento */}
       {!isSimple && (
-        <DistributionChart
-          title="Distribuição do Orçamento Fixo"
-          subtitle="Peso percentual de cada categoria planejada dentro do seu custo fixo mensal"
-          items={budgetDistributionItems}
-          storageKey="budget_distribution"
-        />
+        <div className="order-1 xl:order-2">
+          <DistributionChart
+            title="Distribuição do Orçamento Fixo"
+            subtitle="Peso percentual de cada categoria planejada dentro do seu custo fixo mensal"
+            items={budgetDistributionItems}
+            storageKey="budget_distribution"
+          />
+        </div>
       )}
 
       {/* Seção Ganhos */}
-      <Card>
+      <Card className="order-2 xl:order-1">
         <div
           className={`flex items-center justify-between ${
             incomesCollapse.isOpen ? 'mb-3 border-b border-white/[0.06] pb-3' : ''
@@ -866,7 +871,9 @@ export default function Budget() {
           </>
         )}
       </Card>
+      </div>
 
+      <div className="xl:col-span-7 space-y-5">
       {/* Seção Categorias */}
       <Card>
         <div
@@ -1140,6 +1147,8 @@ export default function Budget() {
         )}
       </Card>
       )}
+      </div>
+      </div>
       {/* Modal para Replicar Orçamento */}
       {showReplicateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">

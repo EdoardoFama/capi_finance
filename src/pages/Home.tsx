@@ -16,7 +16,7 @@ import {
 } from '../api';
 import { notifyCeilingAlerts } from '../notifications';
 import { useMonth, useToast, useConfirm, useViewMode } from '../context';
-import { formatBRL, formatCurrencyInput, parseBRL, percent, currentMonth, todayISO } from '../format';
+import { formatBRL, formatCurrencyInput, monthLabel, parseBRL, percent, currentMonth, todayISO } from '../format';
 import {
   Card,
   CollapseButton,
@@ -505,22 +505,34 @@ export default function Home() {
 
   return (
     <div className="space-y-6">
-      {/* Seletor de Mês + Botão Refresh Rápido (Item 74) */}
-      <div className="flex items-center gap-2">
-        <div className="flex-1">
-          <MonthPicker />
+      {/* Cabeçalho Desktop + Seletor de Mês + Botão Refresh Rápido (Item 74) */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <div className="hidden lg:block">
+          <h1 className="text-2xl font-extrabold tracking-tight text-white">
+            Painel Executivo
+          </h1>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Visão consolidada de contas, metas e projeções •{' '}
+            <span className="capitalize font-semibold text-emerald-400">{monthLabel(month)}</span>
+          </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            loadDashboard();
-            toast('Dados atualizados! ↻');
-          }}
-          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-zinc-950/90 text-zinc-300 shadow-lg hover:bg-zinc-900 hover:text-emerald-400 active:scale-95 transition"
-          title="Atualizar dados agora"
-        >
-          ↻
-        </button>
+
+        <div className="flex items-center gap-2 lg:w-auto">
+          <div className="flex-1 lg:w-80 lg:flex-none">
+            <MonthPicker />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              loadDashboard();
+              toast('Dados atualizados! ↻');
+            }}
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-zinc-950/90 text-zinc-300 shadow-lg hover:bg-zinc-900 hover:text-emerald-400 active:scale-95 transition"
+            title="Atualizar dados agora"
+          >
+            ↻
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -696,7 +708,7 @@ export default function Home() {
               </Link>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {data.categories.map((c) => {
                 const hasBudget = c.budget_cents > 0;
                 const left = c.budget_cents - c.spent_cents;
@@ -796,7 +808,7 @@ export default function Home() {
             return (
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                 {/* Mascote + Diagnóstico IA */}
-                <div className="md:col-span-8 flex items-center gap-3.5 rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-3.5 shadow-lg">
+                <div className="md:col-span-8 xl:col-span-9 flex items-center gap-3.5 rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-3.5 shadow-lg">
                   <div className="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/15 via-zinc-900 to-zinc-950 p-1.5 shadow-inner">
                     <img src="/logo.png" alt="Mascote Capi" className="h-8 w-8 object-contain drop-shadow select-none" />
                     <span
@@ -813,14 +825,14 @@ export default function Home() {
                       </span>
                       <span className="text-[11px] text-zinc-400">• {mascot.msg}</span>
                     </div>
-                    <p className="mt-1 text-xs text-zinc-300 truncate" title={aiTip}>
+                    <p className="mt-1 text-xs text-zinc-300 truncate lg:whitespace-normal lg:overflow-visible" title={aiTip}>
                       💡 <strong className="text-emerald-300">IA Insight:</strong> {aiTip}
                     </p>
                   </div>
                 </div>
 
                 {/* Score Capi de Saúde Financeira (Item 69) */}
-                <div className="md:col-span-4 flex items-center justify-between rounded-2xl border border-white/[0.08] bg-zinc-950/90 px-4 py-3 shadow-lg">
+                <div className="md:col-span-4 xl:col-span-3 flex items-center justify-between rounded-2xl border border-white/[0.08] bg-zinc-950/90 px-4 py-3 shadow-lg">
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
                       Score Saúde Capi
@@ -843,8 +855,14 @@ export default function Home() {
               </div>
             );
           })()}
+          {/* ================= BENTO EXECUTIVO: BALANÇO MENSAL + PROJEÇÃO FINANCEIRA ================= */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
           {/* ================= HERO CARD: VISÃO EXECUTIVA DO MÊS ================= */}
-          <div className="relative overflow-hidden rounded-3xl border border-white/[0.09] bg-gradient-to-br from-zinc-900/95 via-zinc-950 to-black p-5 sm:p-6 shadow-2xl">
+          <div
+            className={`${
+              data.projection ? 'xl:col-span-7' : 'xl:col-span-12'
+            } relative overflow-hidden rounded-3xl border border-white/[0.09] bg-gradient-to-br from-zinc-900/95 via-zinc-950 to-black p-5 sm:p-6 shadow-2xl flex flex-col justify-between`}
+          >
             <div className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-emerald-500/10 blur-3xl" />
             <div className="pointer-events-none absolute -left-16 -bottom-16 h-56 w-56 rounded-full bg-purple-500/10 blur-3xl" />
 
@@ -975,11 +993,11 @@ export default function Home() {
 
           {/* ================= CARD DE PREVISÃO DE SALDO FINAL ================= */}
           {data.projection && (
-            <div className={`relative overflow-hidden rounded-3xl border ${
+            <div className={`xl:col-span-5 relative overflow-hidden rounded-3xl border ${
               data.projection.predicted_surplus_cents >= 0
                 ? 'border-emerald-500/30 bg-gradient-to-br from-[#071a12] via-zinc-950 to-[#09140f]'
                 : 'border-red-500/35 bg-gradient-to-br from-[#1f0b0b] via-zinc-950 to-[#140808]'
-            } p-5 sm:p-6 shadow-2xl`}>
+            } p-5 sm:p-6 shadow-2xl flex flex-col justify-between`}>
               <div className={`pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full blur-3xl ${
                 data.projection.predicted_surplus_cents >= 0 ? 'bg-emerald-500/15' : 'bg-red-500/15'
               }`} />
@@ -1037,7 +1055,7 @@ export default function Home() {
               {projectionCollapse.isOpen && (
                 <div className="mt-4 space-y-4">
                   {/* Grid de Raio-X dos 4 Pilares */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-2 gap-2.5">
                     {/* 1. Saldo Bancário Atual */}
                     <div className="rounded-2xl border border-white/[0.06] bg-zinc-900/40 p-3">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block">
@@ -1098,6 +1116,7 @@ export default function Home() {
               )}
             </div>
           )}
+          </div>
 
           {/* ================= SALDO EM CONTA & BENEFÍCIOS ================= */}
           <section className="space-y-3">
@@ -1181,9 +1200,13 @@ export default function Home() {
             )}
           </section>
 
+          {/* ================= WORKSPACE OPERACIONAL BENTO (CATEGORIAS + PAINEL LATERAL) ================= */}
+          <div className="flex flex-col gap-6 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start">
+          {/* Coluna Direita no Desktop (contents no Mobile para preservar a ordem exata original) */}
+          <div className="contents xl:flex xl:flex-col xl:col-span-4 xl:order-2 xl:gap-5">
           {/* ================= ALERTAS POR TETO ORÇAMENTÁRIO ================= */}
           {ceilingAlerts.length > 0 && (
-            <section className="space-y-3 pt-1">
+            <section className="order-1 xl:order-none space-y-3 pt-1 xl:pt-0">
               <div
                 className="flex items-center justify-between cursor-pointer select-none group"
                 onClick={ceilingAlertsCollapse.toggle}
@@ -1220,7 +1243,7 @@ export default function Home() {
               </div>
 
               {ceilingAlertsCollapse.isOpen && (
-                <div className="grid gap-2.5 sm:grid-cols-2">
+                <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-1">
                   {ceilingAlerts.map((c) => (
                     <Link
                       key={c.id}
@@ -1286,7 +1309,7 @@ export default function Home() {
           )}
 
           {/* ================= LEMBRETES & CALENDÁRIO ================= */}
-          <section className="space-y-3 pt-1">
+          <section className="order-2 xl:order-none space-y-3 pt-1 xl:pt-0">
             <div
               className="flex items-center justify-between cursor-pointer select-none group"
               onClick={remindersCollapse.toggle}
@@ -1337,7 +1360,7 @@ export default function Home() {
                   </p>
                 </div>
               ) : (
-                <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="grid gap-2.5 sm:grid-cols-3 xl:grid-cols-1">
                   {upcomingReminders.map((r) => (
                     <div
                       key={r.id}
@@ -1372,8 +1395,138 @@ export default function Home() {
             )}
           </section>
 
+          {/* ================= ITENS 65 E 68: TOP 5 MAIORES GASTOS & HEATMAP DE CALOR ================= */}
+          <div className="order-4 xl:order-none grid grid-cols-1 lg:grid-cols-12 xl:grid-cols-1 gap-4 pt-2 xl:pt-0">
+            {/* Item 65: Top 5 Maiores Gastos do Mês */}
+            <Card className="lg:col-span-6 xl:col-span-1 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                    <span>🏆</span> Top 5 Maiores Gastos do Mês
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Os maiores desembolsos individuais registrados no período
+                  </p>
+                </div>
+                <Link to="/extrato" className="text-xs font-bold text-emerald-400 hover:underline">
+                  Ver todos →
+                </Link>
+              </div>
+
+              {!data.top_expenses || data.top_expenses.length === 0 ? (
+                <p className="py-6 text-center text-xs text-zinc-500">Nenhum gasto lançado neste mês.</p>
+              ) : (
+                <div className="space-y-2">
+                  {data.top_expenses.map((exp, idx) => (
+                    <Link
+                      key={exp.id}
+                      to={`/extrato?busca=${encodeURIComponent(exp.title || exp.category_name)}`}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5 hover:border-white/15 transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-[11px] font-black text-emerald-300">
+                          #{idx + 1}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">
+                            {exp.title || exp.category_name}
+                          </p>
+                          <p className="text-[10px] text-zinc-500 truncate">
+                            {getCategoryIcon(exp.category_name)} {exp.category_name} • {exp.spent_on.split('-')[2]}/{exp.spent_on.split('-')[1]}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-xs font-extrabold text-rose-300 tabular-nums shrink-0">
+                        {formatBRL(exp.amount_cents)}
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            {/* Item 68: Heatmap (Mapa de Calor) de Gastos Diários */}
+            <Card className="lg:col-span-6 xl:col-span-1 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                    <span>🔥</span> Mapa de Calor de Gastos (Heatmap)
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Intensidade diária de gastos ao longo dos dias do mês
+                  </p>
+                </div>
+                <Link to="/calendario" className="text-xs font-bold text-emerald-400 hover:underline">
+                  Calendário →
+                </Link>
+              </div>
+
+              {(() => {
+                const [y, m] = month.split('-').map(Number);
+                const daysCount = new Date(y, m, 0).getDate();
+                const map = new Map<string, { total: number; count: number }>();
+                (data.daily_heatmap ?? []).forEach((h) =>
+                  map.set(h.date, { total: h.total_cents, count: h.count }),
+                );
+                const maxDayTotal = Math.max(
+                  ...(data.daily_heatmap ?? []).map((h) => h.total_cents),
+                  1,
+                );
+
+                return (
+                  <div className="space-y-3 pt-1">
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {Array.from({ length: daysCount }).map((_, idx) => {
+                        const d = idx + 1;
+                        const dateStr = `${month}-${String(d).padStart(2, '0')}`;
+                        const info = map.get(dateStr);
+                        const total = info?.total ?? 0;
+                        const ratio = total > 0 ? total / maxDayTotal : 0;
+
+                        const cellColor =
+                          total === 0
+                            ? 'bg-zinc-900/70 border-white/[0.04] text-zinc-600'
+                            : ratio > 0.75
+                            ? 'bg-rose-500/80 border-rose-400 text-white font-extrabold shadow-sm shadow-rose-500/30'
+                            : ratio > 0.4
+                            ? 'bg-amber-500/60 border-amber-400/60 text-white font-bold'
+                            : 'bg-emerald-500/35 border-emerald-500/40 text-emerald-200 font-semibold';
+
+                        return (
+                          <Link
+                            key={dateStr}
+                            to="/calendario"
+                            title={`Dia ${d}: ${total > 0 ? `${formatBRL(total)} (${info?.count} gastos)` : 'Zero gastos!'}`}
+                            className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] tabular-nums transition hover:scale-105 ${cellColor}`}
+                          >
+                            <span>{d}</span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] text-zinc-500 pt-1 border-t border-white/[0.05]">
+                      <span>Dias sem gastos ficam neutros</span>
+                      <div className="flex items-center gap-1.5">
+                        <span>Menor</span>
+                        <span className="h-2.5 w-2.5 rounded bg-zinc-900 border border-white/10" />
+                        <span className="h-2.5 w-2.5 rounded bg-emerald-500/40" />
+                        <span className="h-2.5 w-2.5 rounded bg-amber-500/60" />
+                        <span className="h-2.5 w-2.5 rounded bg-rose-500/80" />
+                        <span>Maior</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </Card>
+          </div>
+          </div>
+
+          {/* Coluna Principal Esquerda no Desktop: Categorias Fixas e Variáveis */}
+          <div className="order-3 xl:order-1 xl:col-span-8 space-y-6">
           {/* ================= CATEGORIAS FIXAS ================= */}
-          <section className="space-y-3 pt-1">
+          <section className="space-y-3 pt-1 xl:pt-0">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div
                 className="cursor-pointer select-none group"
@@ -1466,7 +1619,7 @@ export default function Home() {
                   Nenhuma categoria fixa encontrada neste filtro.
                 </Card>
               ) : (
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
                   {displayedFixedCats.map((c) => {
                     const isInv = Boolean(c.is_investment_category);
                     const invYield = c.investment_yield_cents ?? 0;
@@ -1769,7 +1922,7 @@ export default function Home() {
                     .
                   </Card>
                 ) : (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-2 2xl:grid-cols-3">
                     {metrics.variableCats.map((c) => {
                       const sharePct =
                         data.por_fora_budget_cents > 0
@@ -1843,132 +1996,7 @@ export default function Home() {
               </>
             )}
           </section>
-
-          {/* ================= ITENS 65 E 68: TOP 5 MAIORES GASTOS & HEATMAP DE CALOR ================= */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-2">
-            {/* Item 65: Top 5 Maiores Gastos do Mês */}
-            <Card className="lg:col-span-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                    <span>🏆</span> Top 5 Maiores Gastos do Mês
-                  </h3>
-                  <p className="text-[11px] text-zinc-400">
-                    Os maiores desembolsos individuais registrados no período
-                  </p>
-                </div>
-                <Link to="/extrato" className="text-xs font-bold text-emerald-400 hover:underline">
-                  Ver todos →
-                </Link>
-              </div>
-
-              {!data.top_expenses || data.top_expenses.length === 0 ? (
-                <p className="py-6 text-center text-xs text-zinc-500">Nenhum gasto lançado neste mês.</p>
-              ) : (
-                <div className="space-y-2">
-                  {data.top_expenses.map((exp, idx) => (
-                    <Link
-                      key={exp.id}
-                      to={`/extrato?busca=${encodeURIComponent(exp.title || exp.category_name)}`}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5 hover:border-white/15 transition"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-[11px] font-black text-emerald-300">
-                          #{idx + 1}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-white truncate">
-                            {exp.title || exp.category_name}
-                          </p>
-                          <p className="text-[10px] text-zinc-500 truncate">
-                            {getCategoryIcon(exp.category_name)} {exp.category_name} • {exp.spent_on.split('-')[2]}/{exp.spent_on.split('-')[1]}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-xs font-extrabold text-rose-300 tabular-nums shrink-0">
-                        {formatBRL(exp.amount_cents)}
-                      </span>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </Card>
-
-            {/* Item 68: Heatmap (Mapa de Calor) de Gastos Diários */}
-            <Card className="lg:col-span-6 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                    <span>🔥</span> Mapa de Calor de Gastos (Heatmap)
-                  </h3>
-                  <p className="text-[11px] text-zinc-400">
-                    Intensidade diária de gastos ao longo dos dias do mês
-                  </p>
-                </div>
-                <Link to="/calendario" className="text-xs font-bold text-emerald-400 hover:underline">
-                  Calendário →
-                </Link>
-              </div>
-
-              {(() => {
-                const [y, m] = month.split('-').map(Number);
-                const daysCount = new Date(y, m, 0).getDate();
-                const map = new Map<string, { total: number; count: number }>();
-                (data.daily_heatmap ?? []).forEach((h) =>
-                  map.set(h.date, { total: h.total_cents, count: h.count }),
-                );
-                const maxDayTotal = Math.max(
-                  ...(data.daily_heatmap ?? []).map((h) => h.total_cents),
-                  1,
-                );
-
-                return (
-                  <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-7 gap-1.5">
-                      {Array.from({ length: daysCount }).map((_, idx) => {
-                        const d = idx + 1;
-                        const dateStr = `${month}-${String(d).padStart(2, '0')}`;
-                        const info = map.get(dateStr);
-                        const total = info?.total ?? 0;
-                        const ratio = total > 0 ? total / maxDayTotal : 0;
-
-                        const cellColor =
-                          total === 0
-                            ? 'bg-zinc-900/70 border-white/[0.04] text-zinc-600'
-                            : ratio > 0.75
-                            ? 'bg-rose-500/80 border-rose-400 text-white font-extrabold shadow-sm shadow-rose-500/30'
-                            : ratio > 0.4
-                            ? 'bg-amber-500/60 border-amber-400/60 text-white font-bold'
-                            : 'bg-emerald-500/35 border-emerald-500/40 text-emerald-200 font-semibold';
-
-                        return (
-                          <Link
-                            key={dateStr}
-                            to="/calendario"
-                            title={`Dia ${d}: ${total > 0 ? `${formatBRL(total)} (${info?.count} gastos)` : 'Zero gastos!'}`}
-                            className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] tabular-nums transition hover:scale-105 ${cellColor}`}
-                          >
-                            <span>{d}</span>
-                          </Link>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center justify-between text-[10px] text-zinc-500 pt-1 border-t border-white/[0.05]">
-                      <span>Dias sem gastos ficam neutros</span>
-                      <div className="flex items-center gap-1.5">
-                        <span>Menor</span>
-                        <span className="h-2.5 w-2.5 rounded bg-zinc-900 border border-white/10" />
-                        <span className="h-2.5 w-2.5 rounded bg-emerald-500/40" />
-                        <span className="h-2.5 w-2.5 rounded bg-amber-500/60" />
-                        <span className="h-2.5 w-2.5 rounded bg-rose-500/80" />
-                        <span>Maior</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-            </Card>
+          </div>
           </div>
         </>
       )}
@@ -2109,10 +2137,10 @@ export default function Home() {
         )}
       </Modal>
 
-      {/* Botão flutuante (desktop) */}
+      {/* Botão flutuante (tablet retrato; no Desktop >= 1024px o botão já fica fixo no topo da Sidebar) */}
       <Link
         to="/lancar"
-        className="fixed right-6 bottom-6 z-20 hidden items-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-400 px-5 py-3.5 text-sm font-bold text-black shadow-xl shadow-emerald-500/25 transition hover:scale-105 hover:brightness-110 active:scale-95 md:flex"
+        className="fixed right-6 bottom-6 z-20 hidden items-center gap-2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-400 px-5 py-3.5 text-sm font-bold text-black shadow-xl shadow-emerald-500/25 transition hover:scale-105 hover:brightness-110 active:scale-95 md:flex lg:hidden"
       >
         <IconPlus className="h-5 w-5 stroke-[2.5]" /> Lançar gasto
       </Link>

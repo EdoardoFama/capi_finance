@@ -99,6 +99,23 @@ export default function Layout() {
     }
   });
   const [dismissFailedLoginBanner, setDismissFailedLoginBanner] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('capi:sidebar_collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('capi:sidebar_collapsed', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }
 
   // Aplica classes de OLED e Cor de Destaque no HTML
   useEffect(() => {
@@ -303,7 +320,7 @@ export default function Layout() {
   }
 
   return (
-    <div className="min-h-dvh flex flex-col w-full max-w-full overflow-x-hidden">
+    <div className="min-h-dvh flex flex-col lg:flex-row w-full max-w-full overflow-x-hidden lg:overflow-x-clip">
       {/* TELA DE BLOQUEIO POR PIN & BIOMETRIA (Itens 80 e 81) */}
       {isLocked && (
         <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#050508]/98 p-6 backdrop-blur-2xl select-none">
@@ -380,8 +397,303 @@ export default function Layout() {
         </div>
       )}
 
-      {/* Header Superior Glassmorphic */}
-      <header className="pt-safe sticky top-0 z-30 w-full border-b border-white/[0.07] bg-[#060609]/80 backdrop-blur-xl">
+      {/* ================= SIDEBAR LATERAL ESQUERDA (APENAS DESKTOP >= 1024px) ================= */}
+      <aside
+        className={`hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-dvh lg:shrink-0 z-30 border-r border-white/[0.07] bg-zinc-950/90 backdrop-blur-2xl transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:w-[78px]' : 'lg:w-64'
+        }`}
+      >
+        {/* Topo da Sidebar: Marca + Botão Recolher */}
+        <div
+          className={`flex h-16 items-center border-b border-white/[0.06] ${
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+          }`}
+        >
+          <Link
+            to="/"
+            className="flex items-center gap-2.5 group min-w-0"
+            title="Capi Finance • Início"
+          >
+            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500/20 to-zinc-900 border border-emerald-500/30 p-1 shadow-inner transition group-hover:border-emerald-400/60">
+              <img src="/logo.png" alt="Capi Finance" className="h-7 w-7 object-contain" />
+            </div>
+            {!sidebarCollapsed && (
+              <div className="flex flex-col whitespace-nowrap min-w-0">
+                <span className="text-base font-extrabold tracking-tight text-white leading-tight truncate">
+                  Capi{' '}
+                  <span className="bg-gradient-to-r from-emerald-400 to-teal-300 bg-clip-text text-transparent">
+                    Finance
+                  </span>
+                </span>
+                <span className="text-[10px] font-medium text-zinc-400 tracking-wider uppercase leading-none mt-0.5">
+                  Gestão Pessoal
+                </span>
+              </div>
+            )}
+          </Link>
+
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.06] bg-zinc-900/70 text-zinc-400 hover:bg-zinc-800 hover:text-white transition"
+              title="Recolher menu lateral"
+              aria-label="Recolher menu lateral"
+            >
+              <span className="text-xs leading-none">«</span>
+            </button>
+          )}
+        </div>
+
+        {sidebarCollapsed && (
+          <div className="flex justify-center pt-2.5 px-2">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="flex h-7 w-full items-center justify-center rounded-lg border border-white/[0.06] bg-zinc-900/60 text-zinc-400 hover:bg-zinc-800 hover:text-white transition"
+              title="Expandir menu lateral"
+              aria-label="Expandir menu lateral"
+            >
+              <span className="text-xs leading-none">»</span>
+            </button>
+          </div>
+        )}
+
+        {/* Botão Principal de Ação Rápida: Novo Lançamento */}
+        <div className="px-3 pt-3.5 pb-2">
+          <NavLink
+            to="/lancar"
+            title="Novo Lançamento (Saída ou Entrada)"
+            className={({ isActive }) =>
+              `flex items-center justify-center gap-2 rounded-2xl py-2.5 font-extrabold text-xs transition-all active:scale-[0.98] ${
+                sidebarCollapsed ? 'px-0' : 'px-3.5'
+              } ${
+                isActive
+                  ? 'bg-emerald-400 text-black shadow-lg shadow-emerald-500/25'
+                  : 'bg-gradient-to-r from-emerald-400 to-teal-400 text-black shadow-md shadow-emerald-500/15 hover:brightness-110'
+              }`
+            }
+          >
+            <IconPlus className="h-4 w-4 stroke-[2.6] shrink-0" />
+            {!sidebarCollapsed && <span>Novo Lançamento</span>}
+          </NavLink>
+        </div>
+
+        {/* Links de Navegação Principal */}
+        <nav className="flex-1 overflow-y-auto no-scrollbar px-3 py-2 space-y-1">
+          {!sidebarCollapsed && (
+            <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">
+              Menu Principal
+            </p>
+          )}
+          {NAV.filter((item) => item.to !== '/lancar').map(({ to, label, icon: Icon, end }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={end}
+              title={sidebarCollapsed ? label : undefined}
+              className={({ isActive }) =>
+                `group flex items-center rounded-xl py-2.5 text-xs font-semibold transition-all ${
+                  sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'
+                } ${
+                  isActive
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shadow-sm shadow-emerald-500/10'
+                    : 'text-zinc-400 border border-transparent hover:bg-zinc-900/80 hover:text-zinc-100'
+                }`
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <Icon
+                    className={`h-4 w-4 shrink-0 transition-colors ${
+                      isActive ? 'text-emerald-400' : 'text-zinc-400 group-hover:text-zinc-200'
+                    }`}
+                  />
+                  {!sidebarCollapsed && (
+                    <span className="truncate">
+                      {label === 'Investir' ? 'Investimentos' : label}
+                    </span>
+                  )}
+                  {!sidebarCollapsed && isActive && (
+                    <span className="ml-auto h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
+                  )}
+                </>
+              )}
+            </NavLink>
+          ))}
+
+          {user?.is_admin && (
+            <div className="pt-2 mt-2 border-t border-white/[0.06]">
+              {!sidebarCollapsed && (
+                <p className="px-2.5 pb-1 text-[10px] font-bold uppercase tracking-widest text-amber-500/70">
+                  Administração
+                </p>
+              )}
+              <NavLink
+                to="/admin"
+                title={sidebarCollapsed ? 'Painel Admin' : undefined}
+                className={({ isActive }) =>
+                  `flex items-center rounded-xl py-2.5 text-xs font-bold transition-all ${
+                    sidebarCollapsed ? 'justify-center px-2' : 'gap-3 px-3'
+                  } ${
+                    isActive
+                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      : 'text-amber-400/80 border border-transparent hover:bg-amber-500/10 hover:text-amber-300'
+                  }`
+                }
+              >
+                <span className="text-sm shrink-0 leading-none">👑</span>
+                {!sidebarCollapsed && <span className="truncate">Painel Admin</span>}
+              </NavLink>
+            </div>
+          )}
+        </nav>
+
+        {/* Rodapé da Sidebar: Modo Simples/Detalhado, Ferramentas e Perfil */}
+        <div className="border-t border-white/[0.07] p-3 space-y-2.5 bg-black/20">
+          {/* Interruptor: Modo Simples vs Detalhado */}
+          {!sidebarCollapsed ? (
+            <div
+              className="grid grid-cols-2 rounded-xl border border-white/[0.08] bg-zinc-900/90 p-0.5 shadow-inner"
+              role="group"
+              aria-label="Modo de visualização"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isSimple) {
+                    setViewMode('simple');
+                    toast('🌿 Modo Simples ativado! Visual limpo e direto.');
+                  }
+                }}
+                className={`rounded-lg py-1.5 text-[11px] font-extrabold transition-all ${
+                  isSimple
+                    ? 'bg-emerald-400 text-black shadow-sm shadow-emerald-500/30'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Modo Simples: visual direto e fácil"
+              >
+                Simples
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isSimple) {
+                    setViewMode('detailed');
+                    toast('📊 Modo Detalhado ativado! Visão completa com gráficos.');
+                  }
+                }}
+                className={`rounded-lg py-1.5 text-[11px] font-extrabold transition-all ${
+                  !isSimple
+                    ? 'bg-zinc-800 text-white border border-white/10 shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Modo Detalhado: visão completa com gráficos e projeções"
+              >
+                Detalhado
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                const next = isSimple ? 'detailed' : 'simple';
+                setViewMode(next);
+                toast(
+                  next === 'simple'
+                    ? '🌿 Modo Simples ativado!'
+                    : '📊 Modo Detalhado ativado!',
+                );
+              }}
+              className="flex h-9 w-full items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/70 text-xs font-extrabold text-emerald-300 hover:bg-zinc-800 transition"
+              title={isSimple ? 'Modo Simples ativo (clique p/ Detalhado)' : 'Modo Detalhado ativo (clique p/ Simples)'}
+            >
+              {isSimple ? '🌿' : '📊'}
+            </button>
+          )}
+
+          {/* Barra de Utilitários Rápidos */}
+          <div className={sidebarCollapsed ? 'flex flex-col gap-1.5' : 'grid grid-cols-4 gap-1.5'}>
+            <button
+              type="button"
+              onClick={togglePrivacy}
+              className={`flex h-9 items-center justify-center rounded-xl border transition active:scale-95 ${
+                isPrivate
+                  ? 'border-amber-500/40 bg-amber-500/20 text-amber-300'
+                  : 'border-white/[0.07] bg-zinc-900/60 text-zinc-400 hover:text-white hover:bg-zinc-800'
+              }`}
+              title={
+                isPrivate
+                  ? 'Modo Privacidade ATIVO — Clique para mostrar valores'
+                  : 'Ocultar valores na tela (Modo Privacidade)'
+              }
+            >
+              {isPrivate ? <IconEyeOff className="h-4 w-4" /> : <IconEye className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLockNow}
+              className="flex h-9 items-center justify-center rounded-xl border border-white/[0.07] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300 active:scale-95"
+              title="Bloquear aplicativo agora (PIN / Biometria)"
+            >
+              <span className="text-xs">🔒</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAutomationModal(true)}
+              className="flex h-9 items-center justify-center rounded-xl border border-purple-500/30 bg-purple-500/10 text-purple-300 transition hover:bg-purple-500/20 active:scale-95"
+              title="Automação Nubank (MacroDroid)"
+            >
+              <span className="text-xs">⚡</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              className="flex h-9 items-center justify-center rounded-xl border border-white/[0.07] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-white active:scale-95"
+              title="Configurações, Temas, OLED e PIN"
+            >
+              <span className="text-xs">⚙️</span>
+            </button>
+          </div>
+
+          {/* Perfil & Sair */}
+          <div
+            className={`flex items-center rounded-2xl border border-white/[0.07] bg-zinc-900/70 p-2 ${
+              sidebarCollapsed ? 'flex-col gap-2' : 'justify-between gap-2'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-xs font-black text-emerald-300 border border-emerald-500/30">
+                {initial}
+              </span>
+              {!sidebarCollapsed && (
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-zinc-100 truncate">{user?.username}</p>
+                  <p className="text-[10px] text-emerald-400/80 font-medium leading-tight">
+                    Conta ativa
+                  </p>
+                </div>
+              )}
+            </div>
+            <button
+              onClick={handleLogout}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-red-500/15 hover:text-red-400 active:scale-95"
+              title="Sair da conta"
+              aria-label="Sair da conta"
+            >
+              <IconLogout className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Coluna Principal (Mobile intocado + Container Desktop Amplo) */}
+      <div className="flex-1 min-w-0 flex flex-col">
+      {/* Header Superior Glassmorphic (Mobile & Tablet Portrait < 1024px) */}
+      <header className="pt-safe sticky top-0 z-30 w-full border-b border-white/[0.07] bg-[#060609]/80 backdrop-blur-xl lg:hidden">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 gap-4 w-full">
           {/* Logo & Marca (Nunca encolhe) */}
           <Link to="/" className="flex items-center gap-2.5 group shrink-0">
@@ -556,7 +868,7 @@ export default function Layout() {
 
       {/* Item 87: Alerta de Tentativas de Login com Senha Incorreta */}
       {!dismissFailedLoginBanner && (user?.recent_failed_logins ?? 0) > 0 && (
-        <div className="mx-auto mt-3 w-full max-w-5xl px-4">
+        <div className="mx-auto mt-3 w-full max-w-5xl lg:max-w-[1520px] px-4 lg:px-7 xl:px-9">
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-red-500/40 bg-red-950/40 px-4 py-2.5 text-xs text-red-200 shadow-lg">
             <div className="flex items-center gap-2">
               <span className="text-base">🛡️</span>
@@ -801,7 +1113,10 @@ export default function Layout() {
       />
 
       {/* Conteúdo Principal com Transição Suave (Item 76) */}
-      <main key={location.pathname} className="mx-auto w-full max-w-5xl flex-1 px-3 sm:px-4 pt-4 sm:pt-5 pb-24 md:pb-14 animate-page-in overflow-x-hidden">
+      <main
+        key={location.pathname}
+        className="mx-auto w-full max-w-5xl lg:max-w-[1520px] flex-1 px-3 sm:px-4 lg:px-7 xl:px-9 pt-4 sm:pt-5 lg:pt-6 pb-24 md:pb-14 animate-page-in overflow-x-hidden lg:overflow-x-clip"
+      >
         <Outlet />
       </main>
 
@@ -843,6 +1158,7 @@ export default function Layout() {
           ))}
         </div>
       </nav>
+      </div>
     </div>
   );
 }

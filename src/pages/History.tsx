@@ -506,7 +506,7 @@ export default function History() {
 
       {/* Segmented Control: Extrato Mensal vs Comparativo Histórico */}
       {!isSimple && (
-        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/[0.08] bg-zinc-950/70 p-1 backdrop-blur-md">
+        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/[0.08] bg-zinc-950/70 p-1 backdrop-blur-md lg:max-w-lg">
           <button
             type="button"
             onClick={() => setViewMode('monthly')}
@@ -642,10 +642,13 @@ export default function History() {
             </button>
       </Modal>
 
-      <MonthPicker />
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
+        <div className="lg:col-span-5">
+          <MonthPicker />
+        </div>
 
       {/* Barra de Tempo de Referência / Filtro de Data e Dia */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-zinc-950/80 p-2 shadow-sm text-xs">
+      <div className="lg:col-span-7 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-zinc-950/80 p-2.5 shadow-sm text-xs">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
           <span className="text-[11px] font-bold text-zinc-400 pl-1 shrink-0">📅 Período:</span>
           <button
@@ -719,10 +722,14 @@ export default function History() {
           )}
         </div>
       </div>
+      </div>
 
+      {/* WORKSPACE DO EXTRATO: FILTROS & GRÁFICO À ESQUERDA + TRANSAÇÕES À DIREITA NO DESKTOP */}
+      <div className="space-y-5 xl:space-y-0 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start">
+      <div className={`${isSimple ? 'xl:col-span-4' : 'xl:col-span-5'} xl:sticky xl:top-6 flex flex-col gap-5`}>
       {/* Alerta de Categoria Ativa (quando veio pelo clique na Home) */}
       {activeCategoryObj && (
-        <div className="flex items-center justify-between gap-3 rounded-2xl border border-blue-500/35 bg-blue-500/10 p-3.5 shadow-lg shadow-blue-500/5">
+        <div className="order-1 flex items-center justify-between gap-3 rounded-2xl border border-blue-500/35 bg-blue-500/10 p-3.5 shadow-lg shadow-blue-500/5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="h-2.5 w-2.5 rounded-full bg-blue-400 ring-2 ring-blue-400/20 shrink-0" />
             <div className="min-w-0">
@@ -741,16 +748,18 @@ export default function History() {
 
       {/* Gráfico de distribuição dos gastos realizados */}
       {!isSimple && (expenses?.length ?? 0) > 0 && (
-        <DistributionChart
-          title="Distribuição dos Gastos Realizados"
-          subtitle="Para onde foi o seu dinheiro de acordo com as saídas deste mês • Toque para filtrar"
-          items={categoryDistribution}
-          storageKey="history_distribution"
-        />
+        <div className="order-2 xl:order-3">
+          <DistributionChart
+            title="Distribuição dos Gastos Realizados"
+            subtitle="Para onde foi o seu dinheiro de acordo com as saídas deste mês • Toque para filtrar"
+            items={categoryDistribution}
+            storageKey="history_distribution"
+          />
+        </div>
       )}
 
       {/* Resumo e Filtros */}
-      <Card id="extrato-filtros-section" className="relative z-30 space-y-4">
+      <Card id="extrato-filtros-section" className="order-3 xl:order-2 relative z-30 space-y-4">
         {/* Balanço Filtrado: Saídas, Entradas e Saldo */}
         <div
           className={`flex flex-wrap items-center justify-between gap-3 ${
@@ -983,7 +992,7 @@ export default function History() {
         )}
 
         {/* Busca e Dropdown de Categorias */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-2.5">
           {/* Busca por texto ou operador de valor (Item 46) */}
           <div className="relative">
             <IconSearch className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
@@ -1022,7 +1031,9 @@ export default function History() {
           </>
         )}
       </Card>
+      </div>
 
+      <div className={`${isSimple ? 'xl:col-span-8' : 'xl:col-span-7'} space-y-4`}>
       {/* Resumo de Valorização Líquida quando a Categoria de Investimento está filtrada */}
       {invSummary &&
         invSummary.category_id &&
@@ -1330,6 +1341,8 @@ export default function History() {
           })}
         </div>
       ))}
+      </div>
+      </div>
         </>
       )}
 

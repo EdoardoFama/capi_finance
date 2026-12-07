@@ -89,7 +89,7 @@ export default function DistributionChart({
   const activeItem = hoveredIdx !== null ? allItems[hoveredIdx] : null;
 
   return (
-    <div className={`rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-4 sm:p-5 shadow-xl shadow-black/40 backdrop-blur-sm ${className}`}>
+    <div className={`@container rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-4 sm:p-5 shadow-xl shadow-black/40 backdrop-blur-sm ${className}`}>
       {/* Cabeçalho do Gráfico */}
       <div
         className={`flex flex-wrap items-center justify-between gap-2 ${
@@ -168,7 +168,7 @@ export default function DistributionChart({
       </div>
 
       {/* Grid de Cards ("Quadradinhos") de Cada Carteira / Corretora */}
-      <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+      <div className="mt-4 grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-3 @6xl:grid-cols-4 gap-2.5">
         {allItems.map((it, idx) => {
           const pct = totalCents > 0 ? (it.amount_cents / totalCents) * 100 : 0;
           const isHovered = hoveredIdx === idx;

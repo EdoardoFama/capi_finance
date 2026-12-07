@@ -402,6 +402,8 @@ export default function Expenses() {
         subtitle="Registre uma saída (gasto) ou dê entrada de valores nas suas carteiras"
       />
 
+      <div className="space-y-5 xl:space-y-0 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start">
+      <div className="xl:col-span-7 space-y-5">
       {/* Seletor de Tipo: Saída (Gasto) vs Entrada */}
       <div className="grid grid-cols-2 gap-2 rounded-2xl border border-white/[0.08] bg-zinc-950 p-1.5 shadow-xl shadow-black/40">
         <button
@@ -1116,11 +1118,12 @@ export default function Expenses() {
           Fechar
         </button>
       </Modal>
+      </div>
 
       {/* =========================================================
           LISTA DE LANÇAMENTOS DO MÊS (SAÍDAS E ENTRADAS)
           ========================================================= */}
-      <div className="pt-3 space-y-3">
+      <div className="pt-3 xl:pt-0 xl:col-span-5 xl:sticky xl:top-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             className="flex items-center gap-2.5 cursor-pointer select-none group"
@@ -1191,7 +1194,7 @@ export default function Expenses() {
             Nenhum lançamento encontrado para este filtro no mês selecionado.
           </Card>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4 xl:max-h-[calc(100dvh-13rem)] xl:overflow-y-auto xl:pr-1">
             {groupedTimeline.map(([day, items]) => (
               <div key={day}>
                 <div className="mb-1.5 flex justify-between px-1 text-xs font-semibold text-zinc-400">
@@ -1335,6 +1338,7 @@ export default function Expenses() {
         )}
           </>
         )}
+      </div>
       </div>
 
       {/* Modal de Edição */}

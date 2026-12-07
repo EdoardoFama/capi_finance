@@ -318,22 +318,35 @@ export default function CreditCard() {
           title="Cartão de Crédito"
           subtitle={`Gestão da fatura e parcelamentos • ${monthLabel(month)}`}
         />
-        <Link
-          to="/lancar?conta=nubank"
-          className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white transition hover:brightness-110 shadow-lg shadow-purple-600/25"
-        >
-          <IconPlus className="h-4 w-4 stroke-[2.4]" /> Lançar no Cartão
-        </Link>
+        <div className="flex items-center gap-2.5">
+          <div className="hidden lg:block w-72">
+            <MonthPicker />
+          </div>
+          <Link
+            to="/lancar?conta=nubank"
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white transition hover:brightness-110 shadow-lg shadow-purple-600/25"
+          >
+            <IconPlus className="h-4 w-4 stroke-[2.4]" /> Lançar no Cartão
+          </Link>
+        </div>
       </div>
 
-      <MonthPicker />
+      <div className="lg:hidden">
+        <MonthPicker />
+      </div>
 
       {loading && !invoice ? (
         <Spinner />
       ) : (
         <>
+          {/* BENTO TOPO: HERO CARD DA FATURA + SIMULADOR DE CICLO */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
           {/* HERO CARD DA FATURA NUBANK */}
-          <div className="relative overflow-hidden rounded-3xl border border-purple-500/35 bg-gradient-to-br from-[#160926] via-zinc-950 to-[#0c0714] p-5 sm:p-6 shadow-2xl">
+          <div
+            className={`${
+              !isSimple && invoice?.cycle ? 'xl:col-span-8' : 'xl:col-span-12'
+            } relative overflow-hidden rounded-3xl border border-purple-500/35 bg-gradient-to-br from-[#160926] via-zinc-950 to-[#0c0714] p-5 sm:p-6 shadow-2xl flex flex-col justify-between`}
+          >
             <div className="pointer-events-none absolute -right-12 -top-12 h-52 w-52 rounded-full bg-purple-600/20 blur-3xl" />
             <div className="pointer-events-none absolute -left-12 -bottom-12 h-44 w-44 rounded-full bg-indigo-600/10 blur-3xl" />
 
@@ -561,7 +574,7 @@ export default function CreditCard() {
 
           {/* ================= ITEM 12: SIMULADOR DE FECHAMENTO (DIA 21) & VENCIMENTO (DIA 27) ================= */}
           {!isSimple && invoice?.cycle && (
-            <div className="rounded-3xl border border-purple-500/30 bg-gradient-to-br from-zinc-950 via-zinc-950 to-purple-950/25 p-5 shadow-xl space-y-4">
+            <div className="xl:col-span-4 rounded-3xl border border-purple-500/30 bg-gradient-to-br from-zinc-950 via-zinc-950 to-purple-950/25 p-5 shadow-xl space-y-4 flex flex-col justify-between">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
                   <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-purple-500/20 text-purple-300 border border-purple-500/30 text-sm">
@@ -591,7 +604,7 @@ export default function CreditCard() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 xl:grid-cols-1 gap-2.5">
                 <div className="rounded-2xl border border-white/[0.06] bg-zinc-900/50 p-3.5">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
                     Total Desta Fatura
@@ -626,10 +639,14 @@ export default function CreditCard() {
               </div>
             </div>
           )}
+          </div>
 
+          {/* WORKSPACE DA FATURA: GRÁFICOS À ESQUERDA + COMPRAS À DIREITA NO DESKTOP */}
+          <div className="space-y-5 xl:space-y-0 xl:grid xl:grid-cols-12 xl:gap-6 xl:items-start">
           {/* ================= ITENS 15 & 16: HISTÓRICO DE FATURAS E DIVISÃO POR CATEGORIA ================= */}
           {!isSimple && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="xl:col-span-5 xl:sticky xl:top-6 space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-1 gap-4">
             {/* Item 15: Histórico Gráfico das Últimas 6 Faturas */}
             {invoice?.history && invoice.history.length > 0 && (
               <Card className="p-4 sm:p-5 space-y-3">
@@ -716,6 +733,17 @@ export default function CreditCard() {
                 </div>
               </Card>
             )}
+          </div>
+
+          {/* Dashboard de Distribuição da Fatura */}
+          {invoiceTotal > 0 && (
+            <DistributionChart
+              title="Distribuição da Fatura por Categoria"
+              subtitle="Veja para quais categorias estão indo os gastos do seu cartão neste mês"
+              items={invoiceCategoryDistribution}
+              storageKey="card_distribution"
+            />
+          )}
           </div>
           )}
 
@@ -893,16 +921,7 @@ export default function CreditCard() {
                 </div>
           </Modal>
 
-          {/* Dashboard de Distribuição da Fatura */}
-          {!isSimple && invoiceTotal > 0 && (
-            <DistributionChart
-              title="Distribuição da Fatura por Categoria"
-              subtitle="Veja para quais categorias estão indo os gastos do seu cartão neste mês"
-              items={invoiceCategoryDistribution}
-              storageKey="card_distribution"
-            />
-          )}
-
+          <div className={`${!isSimple ? 'xl:col-span-7' : 'xl:col-span-12'} space-y-4`}>
           {/* Filtros da lista */}
           <Card id="fatura-lancamentos-section" className="relative z-30 space-y-3.5">
             <div
@@ -1105,6 +1124,8 @@ export default function CreditCard() {
               </div>
             )
           )}
+          </div>
+          </div>
         </>
       )}
 
