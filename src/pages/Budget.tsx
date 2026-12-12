@@ -16,7 +16,7 @@ import {
 } from '../api';
 import { useToast, useConfirm, useViewMode, useMonth } from '../context';
 import { centsToInput, formatBRL, formatCurrencyInput, monthLabel, parseBRL } from '../format';
-import { Card, CollapseButton, IconPlus, IconTrash, Input, MonthPicker, PageTitle, ProgressBar, Spinner, useCollapsible } from '../components/ui';
+import { Card, CollapseButton, CollapsibleContent, IconPlus, IconTrash, Input, MonthPicker, PageTitle, ProgressBar, Spinner, useCollapsible } from '../components/ui';
 import DistributionChart from '../components/DistributionChart';
 
 /* =========================================================
@@ -730,7 +730,7 @@ export default function Budget() {
           </span>
         </div>
 
-        {summaryCollapse.isOpen && (
+        <CollapsibleContent isOpen={summaryCollapse.isOpen}>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Card className="border-emerald-500/20 bg-gradient-to-br from-zinc-950 to-emerald-950/20">
               <p className="text-[11px] font-bold tracking-wider text-emerald-400/90 uppercase">
@@ -788,7 +788,7 @@ export default function Budget() {
               </p>
             </Card>
           </div>
-        )}
+        </CollapsibleContent>
       </div>
 
       {/* WORKSPACE DO ORÇAMENTO: RENDAS & GRÁFICO À ESQUERDA + CATEGORIAS & METAS À DIREITA NO DESKTOP */}
@@ -830,8 +830,7 @@ export default function Budget() {
             {formatBRL(totalIncome)}
           </span>
         </div>
-        {incomesCollapse.isOpen && (
-          <>
+        <CollapsibleContent isOpen={incomesCollapse.isOpen}>
             <div className="divide-y divide-white/[0.05]">
               {incomes.map((it) => (
                 <IncomeRow
@@ -868,8 +867,7 @@ export default function Budget() {
                 setIncomes((l) => [...l!, created]);
               }}
             />
-          </>
-        )}
+        </CollapsibleContent>
       </Card>
       </div>
 
@@ -933,8 +931,7 @@ export default function Budget() {
           )}
         </div>
 
-        {catsCollapse.isOpen && (
-          <>
+        <CollapsibleContent isOpen={catsCollapse.isOpen}>
             <div className="divide-y divide-white/[0.05]">
               {displayedCats.map((c) => (
                 <CategoryRow
@@ -983,8 +980,7 @@ export default function Budget() {
                 setCats((l) => [...l!, created]);
               }}
             />
-          </>
-        )}
+        </CollapsibleContent>
       </Card>
 
       {/* ================= ITENS 22 & 23: COFRES, METAS DE RESERVA & SONHOS ================= */}
@@ -1015,7 +1011,7 @@ export default function Budget() {
           </span>
         </div>
 
-        {goalsCollapse.isOpen && (
+        <CollapsibleContent isOpen={goalsCollapse.isOpen}>
           <div className="space-y-4">
             {goals.length === 0 ? (
               <p className="py-4 text-center text-xs text-zinc-500 border border-dashed border-white/10 rounded-xl">
@@ -1144,7 +1140,7 @@ export default function Budget() {
               </div>
             </form>
           </div>
-        )}
+        </CollapsibleContent>
       </Card>
       )}
       </div>

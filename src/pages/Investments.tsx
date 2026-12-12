@@ -17,6 +17,7 @@ import { centsToInput, dayLabel, formatBRL, formatCurrencyInput, monthLabel, par
 import {
   Card,
   CollapseButton,
+  CollapsibleContent,
   CustomSelect,
   IconArrowDownLeft,
   IconEdit,
@@ -555,7 +556,7 @@ export default function Investments() {
           </span>
         </div>
 
-        {summaryCollapse.isOpen && (
+        <CollapsibleContent isOpen={summaryCollapse.isOpen}>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {/* 1. Valor Íntegro Total */}
             <Card className="border-emerald-500/25 bg-gradient-to-br from-zinc-900/95 via-zinc-950 to-emerald-950/25">
@@ -642,7 +643,7 @@ export default function Investments() {
               </div>
             </Card>
           </div>
-        )}
+        </CollapsibleContent>
       </div>
 
       {/* SELETOR DOS DOIS MEIOS DISTINTOS: 1) Atualização de Valor | 2) Saques por Carteira */}
@@ -1145,7 +1146,7 @@ export default function Investments() {
               )}
             </div>
 
-            {tableCollapse.isOpen && (
+            <CollapsibleContent isOpen={tableCollapse.isOpen}>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
                   <thead>
@@ -1343,7 +1344,7 @@ export default function Investments() {
                   </tbody>
                 </table>
               </div>
-            )}
+            </CollapsibleContent>
           </Card>
         </>
       )}

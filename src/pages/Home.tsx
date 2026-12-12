@@ -20,6 +20,7 @@ import { formatBRL, formatCurrencyInput, monthLabel, parseBRL, percent, currentM
 import {
   Card,
   CollapseButton,
+  CollapsibleContent,
   IconCalendar,
   IconCheck,
   IconCreditCard,
@@ -914,8 +915,7 @@ export default function Home() {
                 </div>
               </div>
 
-              {heroCollapse.isOpen && (
-                <>
+              <CollapsibleContent isOpen={heroCollapse.isOpen} innerClassName="space-y-5">
                   {/* Barra de Progresso Geral */}
                   <div>
                     <ProgressBar
@@ -961,8 +961,7 @@ export default function Home() {
                       </p>
                     </div>
                   </div>
-                </>
-              )}
+              </CollapsibleContent>
 
               {/* Ações Rápidas */}
               <div className="grid grid-cols-3 gap-2 pt-1">
@@ -1052,7 +1051,7 @@ export default function Home() {
                 </div>
               </div>
 
-              {projectionCollapse.isOpen && (
+              <CollapsibleContent isOpen={projectionCollapse.isOpen}>
                 <div className="mt-4 space-y-4">
                   {/* Grid de Raio-X dos 4 Pilares */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-2 gap-2.5">
@@ -1113,7 +1112,7 @@ export default function Home() {
                     </span>
                   </div>
                 </div>
-              )}
+              </CollapsibleContent>
             </div>
           )}
           </div>
@@ -1160,8 +1159,8 @@ export default function Home() {
               </div>
             </div>
 
-            {accountsCollapse.isOpen && (
-              data.accounts.length === 0 ? (
+            <CollapsibleContent isOpen={accountsCollapse.isOpen}>
+              {data.accounts.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-white/10 bg-zinc-950/60 p-6 text-center">
                   <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-400 mb-2">
                     <IconWallet className="h-5 w-5" />
@@ -1196,8 +1195,8 @@ export default function Home() {
                     />
                   ))}
                 </div>
-              )
-            )}
+              )}
+            </CollapsibleContent>
           </section>
 
           {/* ================= WORKSPACE OPERACIONAL BENTO (CATEGORIAS + PAINEL LATERAL) ================= */}
@@ -1242,7 +1241,7 @@ export default function Home() {
                 </Link>
               </div>
 
-              {ceilingAlertsCollapse.isOpen && (
+              <CollapsibleContent isOpen={ceilingAlertsCollapse.isOpen}>
                 <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-1">
                   {ceilingAlerts.map((c) => (
                     <Link
@@ -1304,7 +1303,7 @@ export default function Home() {
                     </Link>
                   ))}
                 </div>
-              )}
+              </CollapsibleContent>
             </section>
           )}
 
@@ -1348,8 +1347,8 @@ export default function Home() {
               </Link>
             </div>
 
-            {remindersCollapse.isOpen && (
-              upcomingReminders.length === 0 ? (
+            <CollapsibleContent isOpen={remindersCollapse.isOpen}>
+              {upcomingReminders.length === 0 ? (
                 <div className="rounded-2xl border border-white/[0.06] bg-zinc-950/60 p-4 text-center">
                   <p className="text-xs text-zinc-400">
                     Nenhum lembrete pendente para este mês.{' '}
@@ -1391,8 +1390,8 @@ export default function Home() {
                     </div>
                   ))}
                 </div>
-              )
-            )}
+              )}
+            </CollapsibleContent>
           </section>
 
           {/* ================= ITENS 65 E 68: TOP 5 MAIORES GASTOS & HEATMAP DE CALOR ================= */}
@@ -1613,8 +1612,8 @@ export default function Home() {
               )}
             </div>
 
-            {fixedCatsCollapse.isOpen && (
-              displayedFixedCats.length === 0 ? (
+            <CollapsibleContent isOpen={fixedCatsCollapse.isOpen}>
+              {displayedFixedCats.length === 0 ? (
                 <Card className="text-center text-sm text-zinc-500 py-8">
                   Nenhuma categoria fixa encontrada neste filtro.
                 </Card>
@@ -1811,8 +1810,8 @@ export default function Home() {
                     );
                   })}
                 </div>
-              )
-            )}
+              )}
+            </CollapsibleContent>
           </section>
 
           {/* ================= CATEGORIAS VARIÁVEIS (POR FORA) ================= */}
@@ -1841,8 +1840,7 @@ export default function Home() {
               </div>
             </div>
 
-            {variableCatsCollapse.isOpen && (
-              <>
+            <CollapsibleContent isOpen={variableCatsCollapse.isOpen} innerClassName="space-y-3">
                 {/* Card Resumo do 'Por Fora' */}
                 <div className="relative overflow-hidden rounded-2xl border border-purple-500/30 bg-gradient-to-br from-zinc-950 via-zinc-950 to-purple-950/30 p-5 shadow-xl">
                   <div className="pointer-events-none absolute -right-10 -top-10 h-36 w-36 rounded-full bg-purple-600/10 blur-2xl" />
@@ -1993,8 +1991,7 @@ export default function Home() {
                     })}
                   </div>
                 )}
-              </>
-            )}
+            </CollapsibleContent>
           </section>
           </div>
           </div>

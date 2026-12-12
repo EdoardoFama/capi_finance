@@ -2,7 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { api, type Category, type Expense, type AccountId, type PaymentMethod, ACCOUNT_DEFINITIONS } from '../api';
 import { formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
 import { useToast } from '../context';
-import { CustomSelect, Modal, openNativePicker } from './ui';
+import { AutocompleteInput, CustomSelect, Modal, openNativePicker } from './ui';
+import { useExpenseSuggestions } from '../suggestions';
 
 type Props = {
   expense: Expense | null;
@@ -45,6 +46,12 @@ function EditExpenseForm({
   const [description, setDescription] = useState(expense.description || '');
   const [allInstallments, setAllInstallments] = useState(false);
   const [saving, setSaving] = useState(false);
+  const {
+    titles: savedTitles,
+    descriptions: savedDescriptions,
+    rememberExpense,
+    forget: forgetSuggestion,
+  } = useExpenseSuggestions();
 
   function handleAccountChange(acc: AccountId) {
     setAccountId(acc);
@@ -79,6 +86,7 @@ function EditExpenseForm({
         },
       });
 
+      rememberExpense({ title: title.trim(), description: description.trim() });
       toast('Lançamento atualizado com sucesso!');
       onSaved();
       onClose();
@@ -115,13 +123,15 @@ function EditExpenseForm({
             <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
               Título / Nome
             </label>
-            <input
-              type="text"
+            <AutocompleteInput
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              onValueChange={setTitle}
+              suggestions={savedTitles}
+              onRemoveSuggestion={(val) => forgetSuggestion('titles', val)}
               placeholder="Ex: Compra do Mês, Supermercado..."
+              maxLength={120}
               required
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-emerald-500/60"
+              className="!px-3 !py-2 !text-sm !border-zinc-800"
             />
           </div>
 
@@ -299,12 +309,14 @@ function EditExpenseForm({
             <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
               Observação (Opcional)
             </label>
-            <input
-              type="text"
+            <AutocompleteInput
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onValueChange={setDescription}
+              suggestions={savedDescriptions}
+              onRemoveSuggestion={(val) => forgetSuggestion('descriptions', val)}
               placeholder="Ex: Detalhe sobre o gasto..."
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-emerald-500/60"
+              maxLength={200}
+              className="!px-3 !py-2 !text-sm !border-zinc-800"
             />
           </div>
 

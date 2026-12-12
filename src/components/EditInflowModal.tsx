@@ -2,7 +2,8 @@ import { useState, type FormEvent } from 'react';
 import { api, type Inflow, type UserAccount } from '../api';
 import { formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
 import { useToast } from '../context';
-import { Modal, openNativePicker } from './ui';
+import { AutocompleteInput, Modal, openNativePicker } from './ui';
+import { useExpenseSuggestions } from '../suggestions';
 
 type Props = {
   inflow: Inflow | null;
@@ -41,6 +42,11 @@ function EditInflowForm({
   );
   const [accountId, setAccountId] = useState<string>(inflow.account_id || 'nubank');
   const [saving, setSaving] = useState(false);
+  const {
+    inflowDescriptions: savedInflowDescriptions,
+    rememberInflow,
+    forget: forgetSuggestion,
+  } = useExpenseSuggestions();
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -60,6 +66,7 @@ function EditInflowForm({
           account_id: accountId,
         },
       });
+      rememberInflow(description.trim());
       toast('Entrada atualizada com sucesso!');
       onSaved();
       onClose();
@@ -91,12 +98,14 @@ function EditInflowForm({
           <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
             Descrição / Origem
           </label>
-          <input
-            type="text"
+          <AutocompleteInput
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
+            onValueChange={setDescription}
+            suggestions={savedInflowDescriptions}
+            onRemoveSuggestion={(val) => forgetSuggestion('inflowDescriptions', val)}
             placeholder="Ex: Salário, Pix recebido..."
-            className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-emerald-500/60"
+            maxLength={120}
+            className="!px-3 !py-2 !text-sm !border-zinc-800"
           />
         </div>
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, type AdminUser, type AdminSecuritySummary } from '../api';
 import { useAuth, useToast, useConfirm } from '../context';
-import { Card, CollapseButton, PageTitle, Spinner, useCollapsible } from '../components/ui';
+import { Card, CollapseButton, CollapsibleContent, PageTitle, Spinner, useCollapsible } from '../components/ui';
 
 function eventBadge(eventType: string) {
   if (eventType.includes('FAILED') || eventType.includes('DESTROYED') || eventType.includes('BLOCKED')) {
@@ -161,7 +161,7 @@ export default function Admin() {
               </div>
             </div>
 
-            {usersCollapse.isOpen && (
+            <CollapsibleContent isOpen={usersCollapse.isOpen}>
               <div className="divide-y divide-zinc-900">
                 {users.map((u) => {
                   const isMe = u.id === user.id;
@@ -220,7 +220,7 @@ export default function Admin() {
                   );
                 })}
               </div>
-            )}
+            </CollapsibleContent>
           </Card>
 
           {/* Logs de Auditoria de Segurança */}
@@ -242,7 +242,7 @@ export default function Admin() {
               </div>
             </div>
 
-            {logsCollapse.isOpen && (
+            <CollapsibleContent isOpen={logsCollapse.isOpen}>
               <div className="max-h-96 overflow-y-auto divide-y divide-zinc-900/80">
                 {!security || security.logs.length === 0 ? (
                   <p className="p-6 text-center text-xs text-zinc-500">
@@ -272,7 +272,7 @@ export default function Admin() {
                   })
                 )}
               </div>
-            )}
+            </CollapsibleContent>
           </Card>
         </>
       )}

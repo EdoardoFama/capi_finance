@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { formatBRL } from '../format';
-import { IconArrowDownLeft, IconEdit, IconTrash, CollapseButton, useCollapsible } from './ui';
+import { IconArrowDownLeft, IconEdit, IconTrash, CollapseButton, CollapsibleContent, useCollapsible } from './ui';
 
 export type DistributionItem = {
   id?: number | string;
@@ -129,9 +129,7 @@ export default function DistributionChart({
         </div>
       </div>
 
-      {isOpen && (
-        <>
-
+      <CollapsibleContent isOpen={isOpen}>
       {/* Barra Multicolorida Segmentada Interativa */}
       <div className="mt-4">
         <div className="h-4 w-full overflow-hidden rounded-full bg-zinc-900 p-0.5 flex gap-0.5 ring-1 ring-inset ring-white/[0.06]">
@@ -294,8 +292,7 @@ export default function DistributionChart({
           );
         })}
       </div>
-        </>
-      )}
+      </CollapsibleContent>
     </div>
   );
 }

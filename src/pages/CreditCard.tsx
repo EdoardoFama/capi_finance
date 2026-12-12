@@ -6,6 +6,7 @@ import { centsToInput, dayLabel, formatBRL, formatCurrencyInput, monthLabel, par
 import {
   Card,
   CollapseButton,
+  CollapsibleContent,
   CustomSelect,
   IconCreditCard,
   IconEdit,
@@ -405,8 +406,7 @@ export default function CreditCard() {
               </div>
             </div>
 
-            {heroCollapse.isOpen && (
-              <>
+            <CollapsibleContent isOpen={heroCollapse.isOpen}>
                 {/* Painel com 4 Cards: Total da Fatura, Pago, Restante, Saldo Nubank */}
                 <div className="relative mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 border-t border-white/[0.08] pt-5">
                   {/* 1. Total da Fatura (Nunca zera ao pagar) */}
@@ -568,8 +568,7 @@ export default function CreditCard() {
                     </div>
                   )}
                 </div>
-              </>
-            )}
+            </CollapsibleContent>
           </div>
 
           {/* ================= ITEM 12: SIMULADOR DE FECHAMENTO (DIA 21) & VENCIMENTO (DIA 27) ================= */}
@@ -986,7 +985,7 @@ export default function CreditCard() {
               )}
             </div>
 
-            {expensesCollapse.isOpen && (
+            <CollapsibleContent isOpen={expensesCollapse.isOpen}>
               <div className={isSimple ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : 'grid grid-cols-1 sm:grid-cols-3 gap-2.5'}>
                 {/* Busca por texto */}
                 <div className="relative">
@@ -1038,12 +1037,12 @@ export default function CreditCard() {
                   placeholder="Ordenar por..."
                 />
               </div>
-            )}
+            </CollapsibleContent>
           </Card>
 
           {/* Lista de Compras */}
-          {expensesCollapse.isOpen && (
-            filtered.length === 0 ? (
+          <CollapsibleContent isOpen={expensesCollapse.isOpen}>
+            {filtered.length === 0 ? (
               <Card className="text-center py-12 text-zinc-500">
                 <p className="text-sm font-medium">Nenhum lançamento de cartão encontrado neste filtro.</p>
                 {(search || selectedCategory !== 'all' || installmentFilter !== 'all') && (
@@ -1122,8 +1121,8 @@ export default function CreditCard() {
                   </div>
                 ))}
               </div>
-            )
-          )}
+            )}
+          </CollapsibleContent>
           </div>
           </div>
         </>

@@ -288,9 +288,55 @@ export function CollapseButton({
       className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/80 text-zinc-400 transition hover:border-white/20 hover:bg-zinc-800 hover:text-white active:scale-95 ${className}`}
     >
       <IconChevronDown
-        className={`h-4 w-4 transition-transform duration-200 ${isOpen ? 'rotate-180' : 'rotate-0'}`}
+        className={`h-4 w-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isOpen ? 'rotate-180' : 'rotate-0'}`}
       />
     </button>
+  );
+}
+
+/**
+ * Container com animação suave de expansão/retração (grid-template-rows + opacidade + leve slide).
+ * Alterna para overflow-visible após terminar de abrir para não cortar dropdowns internos (ex: CustomSelect).
+ */
+export function CollapsibleContent({
+  isOpen,
+  children,
+  className = '',
+  innerClassName = '',
+}: {
+  isOpen: boolean;
+  children: ReactNode;
+  className?: string;
+  innerClassName?: string;
+}) {
+  const [allowOverflow, setAllowOverflow] = useState(isOpen);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setAllowOverflow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setAllowOverflow(true), 310);
+    return () => window.clearTimeout(timer);
+  }, [isOpen]);
+
+  return (
+    <div
+      aria-hidden={!isOpen}
+      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+      } ${className}`}
+    >
+      <div className={`min-h-0 ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'}`}>
+        <div
+          className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            isOpen ? 'translate-y-0' : '-translate-y-1.5'
+          } ${innerClassName}`}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -496,6 +542,159 @@ export function CustomSelect({
                 );
               })
             )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- Input com Autocomplete / Memória Clicável ----------
+function stripAccents(str: string) {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+export function AutocompleteInput({
+  value,
+  onValueChange,
+  suggestions,
+  onRemoveSuggestion,
+  placeholder,
+  maxLength,
+  required,
+  className = '',
+  maxVisible = 12,
+}: {
+  value: string;
+  onValueChange: (val: string) => void;
+  suggestions: string[];
+  onRemoveSuggestion?: (val: string) => void;
+  placeholder?: string;
+  maxLength?: number;
+  required?: boolean;
+  className?: string;
+  maxVisible?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const filtered = useMemo(() => {
+    const q = stripAccents(value.trim());
+    if (!q) return suggestions.slice(0, maxVisible);
+
+    const starts: string[] = [];
+    const contains: string[] = [];
+    for (const item of suggestions) {
+      const norm = stripAccents(item);
+      if (norm === q) continue; // já está exatamente preenchido
+      if (norm.startsWith(q)) starts.push(item);
+      else if (norm.includes(q)) contains.push(item);
+    }
+    return [...starts, ...contains].slice(0, maxVisible);
+  }, [suggestions, value, maxVisible]);
+
+  useEffect(() => {
+    setActiveIndex(-1);
+  }, [value, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [open]);
+
+  const showDropdown = open && filtered.length > 0;
+
+  return (
+    <div ref={containerRef} className={`relative w-full ${showDropdown ? 'z-40' : ''}`}>
+      <input
+        type="text"
+        value={value}
+        onFocus={() => setOpen(true)}
+        onClick={() => setOpen(true)}
+        onChange={(e) => {
+          onValueChange(e.target.value);
+          setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (!showDropdown) return;
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setActiveIndex((i) => (i + 1) % filtered.length);
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setActiveIndex((i) => (i <= 0 ? filtered.length - 1 : i - 1));
+          } else if (e.key === 'Enter' && activeIndex >= 0 && filtered[activeIndex]) {
+            e.preventDefault();
+            onValueChange(filtered[activeIndex]);
+            setOpen(false);
+          } else if (e.key === 'Escape') {
+            setOpen(false);
+          }
+        }}
+        placeholder={placeholder}
+        maxLength={maxLength}
+        required={required}
+        autoComplete="off"
+        className={`w-full rounded-xl border border-white/[0.08] bg-zinc-900/90 px-3.5 py-2.5 text-sm sm:text-base text-zinc-100 placeholder:text-zinc-600 outline-none transition focus:border-emerald-500/60 focus:bg-zinc-900 focus:ring-2 focus:ring-emerald-500/20 ${className}`}
+      />
+
+      {showDropdown && (
+        <div className="absolute left-0 right-0 top-full mt-1.5 z-50 overflow-hidden rounded-2xl border border-white/[0.12] bg-zinc-950/98 shadow-2xl shadow-black/80 backdrop-blur-xl">
+          <div className="flex items-center justify-between border-b border-white/[0.06] px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+            <span>💡 Salvos na memória</span>
+            <span>Toque para preencher</span>
+          </div>
+          <div className="max-h-52 overflow-y-auto py-1">
+            {filtered.map((item, idx) => {
+              const isActive = idx === activeIndex;
+              return (
+                <div
+                  key={item}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onValueChange(item);
+                    setOpen(false);
+                  }}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  className={`group flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs sm:text-sm transition ${
+                    isActive
+                      ? 'bg-emerald-500/15 text-emerald-200'
+                      : 'text-zinc-200 hover:bg-zinc-900'
+                  }`}
+                >
+                  <span className="truncate font-medium">{item}</span>
+                  {onRemoveSuggestion && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onRemoveSuggestion(item);
+                      }}
+                      title="Remover da memória local"
+                      aria-label={`Remover ${item}`}
+                      className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-500 opacity-70 hover:bg-red-500/15 hover:text-red-400 hover:opacity-100 transition"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

@@ -19,6 +19,7 @@ import { dayLabel, formatBRL, monthLabel, parseBRL, todayISO } from '../format';
 import {
   Card,
   CollapseButton,
+  CollapsibleContent,
   CustomSelect,
   IconDownload,
   IconEdit,
@@ -855,8 +856,7 @@ export default function History() {
           )}
         </div>
 
-        {listCollapse.isOpen && (
-          <>
+        <CollapsibleContent isOpen={listCollapse.isOpen} innerClassName="space-y-4">
 
         {/* Filtro Rápido por Conta */}
         {!isSimple && (
@@ -1036,8 +1036,7 @@ export default function History() {
             searchPlaceholder="Pesquisar categoria..."
           />
         </div>
-          </>
-        )}
+        </CollapsibleContent>
       </Card>
       </div>
 
@@ -1088,8 +1087,8 @@ export default function History() {
         )}
 
       {/* Lista do Extrato */}
-      {listCollapse.isOpen && (
-        !expenses || !inflows ? (
+      <CollapsibleContent isOpen={listCollapse.isOpen}>
+        {!expenses || !inflows ? (
           <Spinner />
       ) : filteredItems.length === 0 ? (
         <Card className="text-center py-12 text-zinc-500">
@@ -1348,7 +1347,8 @@ export default function History() {
           );
           })}
         </div>
-      ))}
+      )}
+      </CollapsibleContent>
       </div>
       </div>
         </>

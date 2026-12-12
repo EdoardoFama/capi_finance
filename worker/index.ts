@@ -1457,6 +1457,42 @@ app.get('/expenses', async (c) => {
   return c.json(results);
 });
 
+app.get('/expenses/suggestions', async (c) => {
+  const uid = c.get('userId');
+  const [titlesRes, descriptionsRes, inflowDescRes] = await c.env.DB.batch<{ val: string }>([
+    c.env.DB.prepare(
+      `SELECT TRIM(title) AS val
+       FROM expenses
+       WHERE user_id = ? AND title IS NOT NULL AND TRIM(title) != ''
+       GROUP BY LOWER(TRIM(title))
+       ORDER BY MAX(created_at) DESC, COUNT(*) DESC
+       LIMIT 150`,
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT TRIM(description) AS val
+       FROM expenses
+       WHERE user_id = ? AND description IS NOT NULL AND TRIM(description) != ''
+       GROUP BY LOWER(TRIM(description))
+       ORDER BY MAX(created_at) DESC, COUNT(*) DESC
+       LIMIT 150`,
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT TRIM(description) AS val
+       FROM inflows
+       WHERE user_id = ? AND description IS NOT NULL AND TRIM(description) != ''
+       GROUP BY LOWER(TRIM(description))
+       ORDER BY MAX(created_at) DESC, COUNT(*) DESC
+       LIMIT 80`,
+    ).bind(uid),
+  ]);
+
+  return c.json({
+    titles: (titlesRes.results || []).map((r) => String(r.val)).filter(Boolean),
+    descriptions: (descriptionsRes.results || []).map((r) => String(r.val)).filter(Boolean),
+    inflow_descriptions: (inflowDescRes.results || []).map((r) => String(r.val)).filter(Boolean),
+  });
+});
+
 app.get('/expenses/range', async (c) => {
   const uid = c.get('userId');
   const startMonth = c.req.query('start') || '2020-01';

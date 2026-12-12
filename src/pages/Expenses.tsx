@@ -15,8 +15,10 @@ import {
 import { useMonth, useToast, useConfirm, useConfirmChoice, useViewMode } from '../context';
 import { dayLabel, formatBRL, formatCurrencyInput, monthLabel, parseBRL, percent, shiftMonth, todayISO } from '../format';
 import {
+  AutocompleteInput,
   Card,
   CollapseButton,
+  CollapsibleContent,
   IconEdit,
   IconPlus,
   IconTrash,
@@ -32,6 +34,7 @@ import {
 import EditExpenseModal from '../components/EditExpenseModal';
 import EditInflowModal from '../components/EditInflowModal';
 import { markPendingCeilingCheck, notifyCeilingAlerts } from '../notifications';
+import { useExpenseSuggestions } from '../suggestions';
 
 type EntryType = 'expense' | 'inflow';
 
@@ -53,6 +56,14 @@ export default function Expenses() {
   const confirm = useConfirm();
   const confirmChoice = useConfirmChoice();
   const [params, setParams] = useSearchParams();
+  const {
+    titles: savedTitles,
+    descriptions: savedDescriptions,
+    inflowDescriptions: savedInflowDescriptions,
+    rememberExpense,
+    rememberInflow,
+    forget: forgetSuggestion,
+  } = useExpenseSuggestions();
 
   // Tipo de Lançamento: Saída vs Entrada
   const [entryType, setEntryType] = useState<EntryType>('expense');
@@ -222,6 +233,8 @@ export default function Expenses() {
         }
       }
 
+      rememberExpense({ title: title.trim(), description: description.trim() });
+
       setAmount('');
       setTitle('');
       setDescription('');
@@ -272,6 +285,8 @@ export default function Expenses() {
 
       const accInfo = accountsList.find((a) => a.id === inflowAccountId);
       toast(`+ ${formatBRL(cents)} creditado no saldo de ${accInfo?.name ?? 'Conta'}!`);
+
+      rememberInflow(inflowDescription.trim());
 
       setInflowAmount('');
       setInflowDescription('');
@@ -519,10 +534,12 @@ export default function Expenses() {
               <label className="block text-xs font-bold tracking-wider text-zinc-400 uppercase">
                 Descrição da Entrada <span className="text-emerald-400">*</span>
               </label>
-              <Input
+              <AutocompleteInput
                 placeholder="Ex: Salário, Vale Alimentação, Pix recebido, Venda..."
                 value={inflowDescription}
-                onChange={(e) => setInflowDescription(e.target.value)}
+                onValueChange={setInflowDescription}
+                suggestions={savedInflowDescriptions}
+                onRemoveSuggestion={(val) => forgetSuggestion('inflowDescriptions', val)}
                 maxLength={120}
                 required
               />
@@ -953,10 +970,12 @@ export default function Expenses() {
                 <label className="mb-1 block text-xs font-bold tracking-wider text-zinc-400 uppercase">
                   Título / Estabelecimento <span className="text-emerald-400">*</span>
                 </label>
-                <Input
+                <AutocompleteInput
                   placeholder="Ex: Supermercado, Uber, iFood, Farmácia..."
                   value={title}
-                  onChange={(e) => setTitle(e.target.value)}
+                  onValueChange={setTitle}
+                  suggestions={savedTitles}
+                  onRemoveSuggestion={(val) => forgetSuggestion('titles', val)}
                   maxLength={120}
                   required
                 />
@@ -968,10 +987,12 @@ export default function Expenses() {
                     <label className="mb-1 block text-xs font-bold tracking-wider text-zinc-400 uppercase">
                       Observação / Detalhe (opcional)
                     </label>
-                    <Input
+                    <AutocompleteInput
                       placeholder="Ex: Compra da semana, Jantar de sexta..."
                       value={description}
-                      onChange={(e) => setDescription(e.target.value)}
+                      onValueChange={setDescription}
+                      suggestions={savedDescriptions}
+                      onRemoveSuggestion={(val) => forgetSuggestion('descriptions', val)}
                       maxLength={200}
                     />
                   </div>
@@ -1189,8 +1210,7 @@ export default function Expenses() {
           )}
         </div>
 
-        {recentCollapse.isOpen && (
-          <>
+        <CollapsibleContent isOpen={recentCollapse.isOpen} innerClassName="space-y-3">
             <MonthPicker />
 
         {!expenses || !inflows ? (
@@ -1342,8 +1362,7 @@ export default function Expenses() {
             ))}
           </div>
         )}
-          </>
-        )}
+        </CollapsibleContent>
       </div>
       </div>
 
