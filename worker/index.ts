@@ -88,7 +88,7 @@ const validHexColor = (v: unknown, fallback = '#10b981'): string => {
 };
 
 const cents = (v: unknown, field: string, { required = true, min = 0 } = {}) => {
-  if (v === undefined && !required) return undefined;
+  if ((v === undefined || v === null || v === '') && !required) return undefined;
   if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > 1_000_000_000) {
     return bad(`Valor de "${field}" inválido`);
   }

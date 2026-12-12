@@ -1022,12 +1022,12 @@ export default function CalendarPage() {
 
                     <div>
                       <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
-                        Valor Previsto (R$)
+                        Valor Previsto (opcional)
                       </label>
                       <input
                         type="text"
                         inputMode="decimal"
-                        placeholder="0,00"
+                        placeholder="Sem valor fixo"
                         value={remAmount}
                         onChange={(e) => setRemAmount(formatCurrencyInput(e.target.value))}
                         className="w-full rounded-xl border border-white/10 bg-zinc-900 px-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:border-emerald-500 focus:outline-none tabular-nums"
