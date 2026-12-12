@@ -10,6 +10,7 @@ import {
   type Category,
   type Expense,
   type Reminder,
+  type UserAccount,
 } from '../api';
 import { useMonth, useToast, useConfirm, useViewMode } from '../context';
 import { formatBRL, formatCurrencyInput, parseBRL, monthLabel, shiftMonth, currentMonth, todayISO } from '../format';
@@ -109,6 +110,7 @@ export default function CalendarPage() {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [userAccounts, setUserAccounts] = useState<UserAccount[]>([]);
 
   // Dia atualmente selecionado (YYYY-MM-DD). Inicia no hoje se estiver no mês atual, ou no dia 01
   const today = todayISO();
@@ -151,14 +153,16 @@ export default function CalendarPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [rems, exps, cats] = await Promise.all([
+      const [rems, exps, cats, accs] = await Promise.all([
         getReminders(month),
         api<Expense[]>(`/expenses?month=${month}`),
         api<Category[]>('/categories'),
+        api<UserAccount[]>('/accounts').catch(() => []),
       ]);
       setReminders(rems);
       setExpenses(exps);
       setCategories(cats);
+      setUserAccounts(accs);
       scheduleRemindersNotifications(rems);
     } catch (err) {
       toast((err as Error).message || 'Erro ao carregar dados do calendário', 'error');
@@ -1322,25 +1326,70 @@ export default function CalendarPage() {
                   </p>
                 ) : (
                   <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                    {selectedDayExpenses.map((e) => (
-                      <Link
-                        key={e.id}
-                        to={`/extrato?busca=${encodeURIComponent(e.title || e.category_name)}`}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.04] bg-zinc-900/40 p-2.5 transition hover:border-white/15 hover:bg-zinc-900/80"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-zinc-100 truncate">
-                            {e.title || e.category_name}
-                          </p>
-                          <p className="text-[10px] text-zinc-500 truncate">
-                            {e.category_name} • {e.payment_method === 'credit' ? 'Crédito' : 'Débito'}
-                          </p>
-                        </div>
-                        <span className="text-xs font-extrabold text-zinc-200 tabular-nums shrink-0">
-                          {formatBRL(e.amount_cents)}
-                        </span>
-                      </Link>
-                    ))}
+                    {selectedDayExpenses.map((e) => {
+                      const acc = userAccounts.find((a) => a.slug === e.account_id);
+                      const methodLabel =
+                        e.payment_method === 'credit'
+                          ? e.installment_total > 1
+                            ? `Crédito (${e.installment_current}/${e.installment_total})`
+                            : 'Crédito'
+                          : e.payment_method === 'pix'
+                          ? 'Pix'
+                          : e.payment_method === 'voucher'
+                          ? 'Vale'
+                          : 'Débito';
+
+                      const accountLabel =
+                        e.account_id === 'nubank'
+                          ? `Nubank • ${methodLabel}`
+                          : e.account_id === 'pluxe_alimentacao'
+                          ? 'Pluxe Alim.'
+                          : e.account_id === 'pluxe_refeicao'
+                          ? 'Pluxe Ref.'
+                          : e.account_id === 'alelo'
+                          ? 'Alelo'
+                          : acc?.name
+                          ? `${acc.name} • ${methodLabel}`
+                          : `${(e.account_id || 'Conta').toUpperCase()} • ${methodLabel}`;
+
+                      const badgeClass =
+                        e.account_id === 'nubank'
+                          ? 'bg-purple-500/15 text-purple-300 border-purple-500/25'
+                          : e.account_id === 'pluxe_alimentacao'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25'
+                          : e.account_id === 'pluxe_refeicao'
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/25'
+                          : e.account_id === 'alelo'
+                          ? 'bg-orange-500/15 text-orange-300 border-orange-500/25'
+                          : 'bg-zinc-800/80 text-zinc-300 border-white/10';
+
+                      return (
+                        <Link
+                          key={e.id}
+                          to={`/extrato?busca=${encodeURIComponent(e.title || e.category_name)}`}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.04] bg-zinc-900/40 p-2.5 transition hover:border-white/15 hover:bg-zinc-900/80"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-zinc-100 truncate">
+                              {e.title || e.category_name}
+                            </p>
+                            <div className="mt-1 flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-semibold text-zinc-400 truncate">
+                                {e.category_name}
+                              </span>
+                              <span
+                                className={`rounded-md px-1.5 py-0.5 text-[9px] font-bold border leading-none ${badgeClass}`}
+                              >
+                                {accountLabel}
+                              </span>
+                            </div>
+                          </div>
+                          <span className="text-xs font-extrabold text-zinc-200 tabular-nums shrink-0">
+                            {formatBRL(e.amount_cents)}
+                          </span>
+                        </Link>
+                      );
+                    })}
                   </div>
                 )}
               </div>
