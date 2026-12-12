@@ -35,6 +35,7 @@ function EditInflowForm({
   toast: ReturnType<typeof useToast>;
 }) {
   const [description, setDescription] = useState(inflow.description || '');
+  const [note, setNote] = useState(inflow.note || '');
   const [amount, setAmount] = useState((inflow.amount_cents / 100).toFixed(2).replace('.', ','));
   const [receivedOn, setReceivedOn] = useState(inflow.received_on);
   const [referenceMonth, setReferenceMonth] = useState(
@@ -43,7 +44,9 @@ function EditInflowForm({
   const [accountId, setAccountId] = useState<string>(inflow.account_id || 'nubank');
   const [saving, setSaving] = useState(false);
   const {
+    descriptions: savedDescriptions,
     inflowDescriptions: savedInflowDescriptions,
+    rememberExpense,
     rememberInflow,
     forget: forgetSuggestion,
   } = useExpenseSuggestions();
@@ -60,6 +63,7 @@ function EditInflowForm({
         method: 'PUT',
         body: {
           description: description.trim(),
+          note: note.trim(),
           amount_cents: cents,
           received_on: receivedOn,
           reference_month: referenceMonth,
@@ -67,6 +71,7 @@ function EditInflowForm({
         },
       });
       rememberInflow(description.trim());
+      if (note.trim()) rememberExpense({ description: note.trim() });
       toast('Entrada atualizada com sucesso!');
       onSaved();
       onClose();
@@ -109,6 +114,21 @@ function EditInflowForm({
           />
         </div>
 
+        <div>
+          <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
+            Observação / Detalhe (Opcional)
+          </label>
+          <AutocompleteInput
+            value={note}
+            onValueChange={setNote}
+            suggestions={savedDescriptions}
+            onRemoveSuggestion={(val) => forgetSuggestion('descriptions', val)}
+            placeholder="Ex: Detalhe sobre o recebimento..."
+            maxLength={300}
+            className="!px-3 !py-2 !text-sm !border-zinc-800"
+          />
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
@@ -116,11 +136,12 @@ function EditInflowForm({
             </label>
             <input
               type="text"
+              inputMode="decimal"
               value={amount}
               onChange={(e) => setAmount(formatCurrencyInput(e.target.value))}
               placeholder="0,00"
               required
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-emerald-500/60"
+              className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-emerald-500/60 tabular-nums"
             />
           </div>
           <div>

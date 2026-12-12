@@ -368,7 +368,8 @@ export default function History() {
           !q ||
           (valOperator && valTargetCents !== null
             ? checkValueMatch(item.amount_cents)
-            : (item.description && item.description.toLowerCase().includes(q)));
+            : (item.description && item.description.toLowerCase().includes(q)) ||
+              (item.note && item.note.toLowerCase().includes(q)));
         const matchesDate = !selectedDate || item.received_on === selectedDate;
 
         if (matchesCategory && matchesAccount && matchesSearch && matchesDate) {
@@ -1160,7 +1161,9 @@ export default function History() {
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-zinc-500 mt-0.5">Crédito em conta</p>
+                          <p className="truncate text-xs text-zinc-400 mt-0.5">
+                            {inf.note?.trim() ? inf.note : 'Crédito em conta'}
+                          </p>
                         </div>
                         <span className="font-extrabold text-sm sm:text-base tabular-nums text-emerald-400">
                           +{formatBRL(inf.amount_cents)}

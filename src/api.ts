@@ -339,6 +339,7 @@ export type Inflow = {
   account_id: AccountId;
   amount_cents: number;
   description: string;
+  note?: string;
   received_on: string;
   reference_month?: string;
   created_at: string;

@@ -94,6 +94,7 @@ export default function Expenses() {
   const [inflowAmount, setInflowAmount] = useState('');
   const [inflowAccountId, setInflowAccountId] = useState<string>(params.get('conta') || '');
   const [inflowDescription, setInflowDescription] = useState('');
+  const [inflowNote, setInflowNote] = useState('');
   const [inflowDate, setInflowDate] = useState(todayISO);
   const [inflowRefMode, setInflowRefMode] = useState<'current' | 'next'>('current');
   const [inflowBusy, setInflowBusy] = useState(false);
@@ -277,6 +278,7 @@ export default function Expenses() {
           amount_cents: cents,
           account_id: inflowAccountId,
           description: inflowDescription.trim(),
+          note: inflowNote.trim(),
           received_on: inflowDate,
           reference_month: inflowRefMonth,
         },
@@ -287,9 +289,11 @@ export default function Expenses() {
       toast(`+ ${formatBRL(cents)} creditado no saldo de ${accInfo?.name ?? 'Conta'}!`);
 
       rememberInflow(inflowDescription.trim());
+      if (inflowNote.trim()) rememberExpense({ description: inflowNote.trim() });
 
       setInflowAmount('');
       setInflowDescription('');
+      setInflowNote('');
       setInflowRefMode('current');
 
       if (inflowRefMonth !== month) setMonth(inflowRefMonth);
@@ -558,6 +562,21 @@ export default function Expenses() {
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* 3b. Observação / Detalhe opcional da Entrada */}
+            <div>
+              <label className="mb-1 block text-xs font-bold tracking-wider text-zinc-400 uppercase">
+                Observação / Detalhe (opcional)
+              </label>
+              <AutocompleteInput
+                placeholder="Ex: Referente à ajuda na feira, reembolso da farmácia..."
+                value={inflowNote}
+                onValueChange={setInflowNote}
+                suggestions={savedDescriptions}
+                onRemoveSuggestion={(val) => forgetSuggestion('descriptions', val)}
+                maxLength={300}
+              />
             </div>
 
             {/* 4. Data do Recebimento e Mês de Referência */}
@@ -1258,7 +1277,9 @@ export default function Expenses() {
                                 </span>
                               )}
                             </div>
-                            <p className="text-xs text-zinc-500 mt-0.5">Crédito em conta</p>
+                            <p className="truncate text-xs text-zinc-400 mt-0.5">
+                              {inf.note?.trim() ? inf.note : 'Crédito em conta'}
+                            </p>
                           </div>
                           <span className="font-extrabold text-sm sm:text-base tabular-nums text-emerald-400">
                             +{formatBRL(inf.amount_cents)}

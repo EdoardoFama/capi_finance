@@ -1746,7 +1746,7 @@ app.get('/inflows', async (c) => {
   const monthParam = c.req.query('month');
   monthRange(monthParam); // valida YYYY-MM
   const { results } = await c.env.DB.prepare(
-    `SELECT id, account_id, amount_cents, description, received_on,
+    `SELECT id, account_id, amount_cents, description, COALESCE(note, '') AS note, received_on,
             COALESCE(reference_month, substr(received_on, 1, 7)) AS reference_month, created_at
      FROM inflows
      WHERE user_id = ? AND COALESCE(reference_month, substr(received_on, 1, 7)) = ?
@@ -1846,6 +1846,7 @@ app.post('/inflows', async (c) => {
   const uid = c.get('userId');
   const amount = cents(data.amount_cents, 'valor', { min: 1 })!;
   const description = str(data.description ?? '', 'descrição', { required: false, max: 200 }) ?? '';
+  const note = str(data.note ?? '', 'observação', { required: false, max: 300 }) ?? '';
   const receivedOn = str(data.received_on, 'data')!;
   if (!isDate(receivedOn)) bad('Data inválida');
 
@@ -1855,11 +1856,11 @@ app.post('/inflows', async (c) => {
 
   const [inflowRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on, reference_month)
-       VALUES (?, ?, ?, ?, ?, ?)
-       RETURNING id, account_id, amount_cents, description, received_on,
+      `INSERT INTO inflows (user_id, account_id, amount_cents, description, note, received_on, reference_month)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       RETURNING id, account_id, amount_cents, description, COALESCE(note, '') AS note, received_on,
                  COALESCE(reference_month, substr(received_on, 1, 7)) AS reference_month, created_at`,
-    ).bind(uid, accountId, amount, description, receivedOn, refMonth),
+    ).bind(uid, accountId, amount, description, note, receivedOn, refMonth),
     balanceStmt,
   ]);
 
@@ -1872,18 +1873,21 @@ app.put('/inflows/:id', async (c) => {
   const uid = c.get('userId');
 
   const current = await c.env.DB.prepare(
-    `SELECT id, account_id, amount_cents, description, received_on,
+    `SELECT id, account_id, amount_cents, description, COALESCE(note, '') AS note, received_on,
             COALESCE(reference_month, substr(received_on, 1, 7)) AS ref_month
      FROM inflows WHERE id = ? AND user_id = ?`,
   )
     .bind(id, uid)
-    .first<{ id: number; account_id: string; amount_cents: number; description: string; received_on: string; ref_month: string }>();
+    .first<{ id: number; account_id: string; amount_cents: number; description: string; note: string; received_on: string; ref_month: string }>();
   if (!current) bad('Entrada não encontrada', 404);
 
   const newAmount = cents(data.amount_cents, 'valor', { required: false, min: 1 }) ?? current.amount_cents;
   const newDesc = data.description !== undefined
     ? (str(data.description, 'descrição', { required: false, max: 200 }) ?? '')
     : current.description;
+  const newNote = data.note !== undefined
+    ? (str(data.note, 'observação', { required: false, max: 300 }) ?? '')
+    : current.note;
   const newDate = data.received_on !== undefined ? str(data.received_on, 'data')! : current.received_on;
   if (!isDate(newDate)) bad('Data inválida');
 
@@ -1899,27 +1903,22 @@ app.put('/inflows/:id', async (c) => {
     if (newAccount === current.account_id && newRefMonth === current.ref_month) {
       stmts.push(await buildAccountBalanceDeltaStmt(c.env.DB, uid, newAccount, newRefMonth, newAmount - current.amount_cents));
     } else {
-      stmts.push(
-        c.env.DB.prepare(
-          `UPDATE account_balances SET initial_cents = MAX(0, initial_cents - ?)
-           WHERE user_id = ? AND account_id = ? AND month = ?`,
-        ).bind(current.amount_cents, uid, current.account_id, current.ref_month),
-      );
+      stmts.push(await buildAccountBalanceDeltaStmt(c.env.DB, uid, current.account_id, current.ref_month, -current.amount_cents));
       stmts.push(await buildAccountBalanceDeltaStmt(c.env.DB, uid, newAccount, newRefMonth, newAmount));
     }
   }
 
   stmts.push(
     c.env.DB.prepare(
-      `UPDATE inflows SET account_id = ?, amount_cents = ?, description = ?, received_on = ?, reference_month = ?
+      `UPDATE inflows SET account_id = ?, amount_cents = ?, description = ?, note = ?, received_on = ?, reference_month = ?
        WHERE id = ? AND user_id = ?`,
-    ).bind(newAccount, newAmount, newDesc, newDate, newRefMonth, id, uid),
+    ).bind(newAccount, newAmount, newDesc, newNote, newDate, newRefMonth, id, uid),
   );
 
   await c.env.DB.batch(stmts);
 
   const row = await c.env.DB.prepare(
-    `SELECT id, account_id, amount_cents, description, received_on,
+    `SELECT id, account_id, amount_cents, description, COALESCE(note, '') AS note, received_on,
             COALESCE(reference_month, substr(received_on, 1, 7)) AS reference_month, created_at
      FROM inflows WHERE id = ? AND user_id = ?`,
   )
