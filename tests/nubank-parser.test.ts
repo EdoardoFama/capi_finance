@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest';
+import {
+  cleanEstablishmentName,
+  parseBrlCents,
+  parseNubankNotification,
+  resolveCategoryHint,
+} from '../worker/nubank-parser';
+
+describe('parseBrlCents', () => {
+  it('converte valores em formato brasileiro e decimal para centavos', () => {
+    expect(parseBrlCents('R$ 1.234,56')).toBe(123456);
+    expect(parseBrlCents('120,00')).toBe(12000);
+    expect(parseBrlCents('45.50')).toBe(4550);
+    expect(parseBrlCents('R$ 80')).toBe(8000);
+    expect(parseBrlCents('')).toBe(0);
+  });
+});
+
+describe('cleanEstablishmentName', () => {
+  it('remove sufixos de cartão virtual, final e modalidade', () => {
+    expect(cleanEstablishmentName('Assaí Atacadista para o cartão virtual com final 4821')).toBe(
+      'Assaí Atacadista',
+    );
+    expect(cleanEstablishmentName('Drogasil no crédito')).toBe('Drogasil');
+    expect(cleanEstablishmentName('  Uber Trip com final 1234.  ')).toBe('Uber Trip');
+  });
+});
+
+describe('parseNubankNotification', () => {
+  it('identifica compra à vista no crédito com limpeza de estabelecimento e categoria', () => {
+    const res = parseNubankNotification(
+      'Compra aprovada',
+      'Compra de R$ 154,90 aprovada em Assaí Atacadista com o cartão final 4821.',
+    );
+    expect(res.type).toBe('expense');
+    expect(res.amount_cents).toBe(15490);
+    expect(res.payment_method).toBe('credit');
+    expect(res.installments).toBe(1);
+    expect(res.title).toBe('Assaí Atacadista');
+    expect(res.category_hint).toBe('FEIRA');
+  });
+
+  it('identifica compra parcelada no crédito (ex: em 6x)', () => {
+    const res = parseNubankNotification(
+      'Compra no crédito aprovada',
+      'Compra de R$ 600,00 em 6x aprovada em Drogasil para o cartão virtual final 9012.',
+    );
+    expect(res.type).toBe('expense');
+    expect(res.amount_cents).toBe(60000);
+    expect(res.payment_method).toBe('credit');
+    expect(res.installments).toBe(6);
+    expect(res.title).toBe('Drogasil');
+    expect(res.category_hint).toBe('FARMÁCIA');
+  });
+
+  it('identifica compra no débito', () => {
+    const res = parseNubankNotification(
+      'Compra no débito aprovada',
+      'Compra de R$ 35,00 aprovada em Posto Shell no débito.',
+    );
+    expect(res.type).toBe('expense');
+    expect(res.amount_cents).toBe(3500);
+    expect(res.payment_method).toBe('debit');
+    expect(res.category_hint).toBe('GASOLINA');
+  });
+
+  it('identifica Pix enviado como despesa', () => {
+    const res = parseNubankNotification(
+      'Transferência realizada',
+      'Você transferiu R$ 120,00 para Barbearia Prime via Pix.',
+    );
+    expect(res.type).toBe('expense');
+    expect(res.amount_cents).toBe(12000);
+    expect(res.payment_method).toBe('pix');
+    expect(res.title).toBe('Barbearia Prime');
+    expect(res.category_hint).toBe('CABELO-F');
+  });
+
+  it('identifica Pix recebido como entrada (inflow)', () => {
+    const res = parseNubankNotification(
+      'Transferência recebida',
+      'Você recebeu uma transferência de Maria Silva no valor de R$ 250,00.',
+    );
+    expect(res.type).toBe('inflow');
+    expect(res.amount_cents).toBe(25000);
+    expect(res.payment_method).toBe('pix');
+    expect(res.title).toContain('Maria Silva');
+  });
+
+  it('identifica estorno/reembolso automático', () => {
+    const res = parseNubankNotification(
+      'Estorno recebido',
+      'Sua compra em Amazon BR no valor de R$ 89,90 foi estornada.',
+    );
+    expect(res.type).toBe('refund');
+    expect(res.amount_cents).toBe(8990);
+  });
+
+  it('ignora compras negadas, avisos de fatura, promoções e transferências próprias', () => {
+    expect(
+      parseNubankNotification(
+        'Compra negada',
+        'Tentativa de compra de R$ 200,00 em Loja X negada por limite insuficiente.',
+      ).type,
+    ).toBe('ignore');
+
+    expect(
+      parseNubankNotification('Fatura fechada', 'Sua fatura de R$ 2.500,00 fechou hoje.').type,
+    ).toBe('ignore');
+
+    expect(
+      parseNubankNotification('Oferta especial', 'Ganhe R$ 50,00 de cashback no Nu Shopping!').type,
+    ).toBe('ignore');
+
+    expect(
+      parseNubankNotification(
+        'Pix enviado',
+        'Você transferiu R$ 500,00 entre suas contas de mesma titularidade.',
+      ).type,
+    ).toBe('ignore');
+  });
+
+  it('resolve hints de categoria corretamente', () => {
+    expect(resolveCategoryHint('iFood Restaurante')).toBe('LANCHE/ETC');
+    expect(resolveCategoryHint('Uber Trip')).toBe('CARRO');
+    expect(resolveCategoryHint('Steam Games')).toBe('JOGOS');
+    expect(resolveCategoryHint('Loja Desconhecida XYZ')).toBe('OUTROS');
+  });
+});

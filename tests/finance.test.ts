@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import {
+  addMonthsToDate,
+  addMonthsYM,
+  computeCarryForwardBase,
+  computeInstallmentEntry,
+  computeInvestmentNetCategoryCents,
+  findInvestmentCategory,
+  invoiceBinds,
+  isDate,
+  monthRange,
+  resolveRefMonth,
+} from '../worker/domain/finance';
+
+describe('monthRange', () => {
+  it('retorna início e fim exclusivos de um mês comum', () => {
+    expect(monthRange('2026-11')).toEqual(['2026-11-01', '2026-12-01']);
+  });
+
+  it('vira o ano corretamente em dezembro', () => {
+    expect(monthRange('2026-12')).toEqual(['2026-12-01', '2027-01-01']);
+  });
+
+  it('rejeita formatos inválidos com erro HTTP 400', () => {
+    expect(() => monthRange('2026-13')).toThrow('Mês inválido');
+    expect(() => monthRange('2026-00')).toThrow('Mês inválido');
+    expect(() => monthRange(undefined)).toThrow('Mês inválido');
+    expect(() => monthRange('12-2026')).toThrow('Mês inválido');
+  });
+});
+
+describe('addMonthsYM e addMonthsToDate', () => {
+  it('soma e subtrai meses atravessando virada de ano', () => {
+    expect(addMonthsYM('2026-12', 1)).toBe('2027-01');
+    expect(addMonthsYM('2026-01', -1)).toBe('2025-12');
+    expect(addMonthsYM('2026-10', 4)).toBe('2027-02');
+  });
+
+  it('limita o dia ao último dia do mês destino (ex: 31 jan -> 28/29 fev)', () => {
+    expect(addMonthsToDate('2026-01-31', 1)).toBe('2026-02-28');
+    expect(addMonthsToDate('2024-01-31', 1)).toBe('2024-02-29'); // ano bissexto
+    expect(addMonthsToDate('2026-11-30', 2)).toBe('2027-01-30');
+  });
+});
+
+describe('isDate', () => {
+  it('valida datas YYYY-MM-DD reais e rejeita formatos inválidos', () => {
+    expect(isDate('2026-12-15')).toBe(true);
+    expect(isDate('15/12/2026')).toBe(false);
+    expect(isDate('2026-13-40')).toBe(false);
+  });
+});
+
+describe('resolveRefMonth', () => {
+  it('usa o mês da data real quando reference_month é omitido', () => {
+    expect(resolveRefMonth(undefined, '2026-11-29')).toBe('2026-11');
+    expect(resolveRefMonth('', '2026-11-29')).toBe('2026-11');
+    expect(resolveRefMonth(null, '2026-12-01')).toBe('2026-12');
+  });
+
+  it('permite lançar gasto de 29/11 contabilizando no mês de referência 2026-12', () => {
+    expect(resolveRefMonth('2026-12', '2026-11-29')).toBe('2026-12');
+  });
+
+  it('rejeita mês de referência malformado', () => {
+    expect(() => resolveRefMonth('2026-99', '2026-11-29')).toThrow('Mês de referência inválido');
+    expect(() => resolveRefMonth(202612, '2026-11-29')).toThrow('Mês de referência inválido');
+  });
+});
+
+describe('computeInstallmentEntry (alinhamento de parcelas no dia 21)', () => {
+  it('mantém data real e reference_month escolhido na 1ª parcela', () => {
+    expect(computeInstallmentEntry('2026-11-29', 1, '2026-12')).toEqual({
+      spent_on: '2026-11-29',
+      reference_month: '2026-12',
+    });
+  });
+
+  it('compra feita ANTES do dia 21 (10/11): parcela 2 cai na fatura de Dezembro com data 21/11', () => {
+    expect(computeInstallmentEntry('2026-11-10', 2, '2026-11')).toEqual({
+      spent_on: '2026-11-21',
+      reference_month: '2026-12',
+    });
+    expect(computeInstallmentEntry('2026-11-10', 3, '2026-11')).toEqual({
+      spent_on: '2026-12-21',
+      reference_month: '2027-01',
+    });
+  });
+
+  it('compra feita NO ou APÓS dia 21 (24/11): parcela 1 entra na fatura de Dez, parcela 2 em Jan com data 21/12', () => {
+    expect(computeInstallmentEntry('2026-11-24', 1, '2026-12')).toEqual({
+      spent_on: '2026-11-24',
+      reference_month: '2026-12',
+    });
+    expect(computeInstallmentEntry('2026-11-24', 2, '2026-12')).toEqual({
+      spent_on: '2026-12-21',
+      reference_month: '2027-01',
+    });
+    expect(computeInstallmentEntry('2026-11-24', 3, '2026-12')).toEqual({
+      spent_on: '2027-01-21',
+      reference_month: '2027-02',
+    });
+  });
+});
+
+describe('invoiceBinds (ciclo de fatura dia 21)', () => {
+  it('retorna janela [21 do mês anterior, 21 do mês atual)', () => {
+    expect(invoiceBinds('2026-12')).toEqual(['2026-11-21', '2026-12-21']);
+  });
+
+  it('cruza virada de ano corretamente na fatura de janeiro', () => {
+    expect(invoiceBinds('2027-01')).toEqual(['2026-12-21', '2027-01-21']);
+  });
+
+  it('rejeita mês inválido', () => {
+    expect(() => invoiceBinds('2026-00')).toThrow('Mês inválido');
+  });
+});
+
+describe('computeCarryForwardBase (encadeamento de saldo entre meses)', () => {
+  it('consolida gastos anteriores no initial_cents evitando salto fantasma de saldo', () => {
+    // Ex.: saldo base em Nov = R$ 3.000,00, gastou R$ 206,10 antes de Dez -> base em Dez = R$ 2.793,90
+    expect(computeCarryForwardBase(300_000, 20_610)).toBe(279_390);
+  });
+
+  it('nunca deixa o saldo negativo (trava em 0)', () => {
+    expect(computeCarryForwardBase(10_000, 25_000)).toBe(0);
+    expect(computeCarryForwardBase(0, 5_000)).toBe(0);
+  });
+});
+
+describe('computeInvestmentNetCategoryCents e findInvestmentCategory', () => {
+  it('calcula valorização líquida (rendimento - saques) sem ficar negativa', () => {
+    expect(computeInvestmentNetCategoryCents(400_000, 150_000)).toBe(250_000);
+    expect(computeInvestmentNetCategoryCents(200_000, 500_000)).toBe(0);
+    expect(computeInvestmentNetCategoryCents(0, 0)).toBe(0);
+  });
+
+  it('prioriza categoria marcada explicitamente com is_investment = 1', () => {
+    const cats = [
+      { id: 1, name: 'INVESTIMENTOS', is_investment: 0 },
+      { id: 2, name: 'APORTE CARTEIRA', is_investment: 1 },
+    ];
+    expect(findInvestmentCategory(cats)?.id).toBe(2);
+  });
+
+  it('respeita desvinculação explícita (is_investment = -1)', () => {
+    const cats = [
+      { id: 1, name: 'INVESTIMENTOS', is_investment: -1 },
+      { id: 2, name: 'FEIRA', is_investment: 0 },
+    ];
+    expect(findInvestmentCategory(cats)).toBeUndefined();
+  });
+
+  it('faz fallback por nome quando nenhuma está marcada', () => {
+    const cats = [
+      { id: 1, name: 'FEIRA', is_investment: 0 },
+      { id: 2, name: 'Investimentos', is_investment: 0 },
+    ];
+    expect(findInvestmentCategory(cats)?.id).toBe(2);
+  });
+});

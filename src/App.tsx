@@ -1,33 +1,52 @@
+import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
 import { useAuth } from './context';
 import Layout from './components/Layout';
-import Login from './pages/Login';
-import Home from './pages/Home';
-import Budget from './pages/Budget';
-import CalendarPage from './pages/Calendar';
-import Expenses from './pages/Expenses';
-import CreditCard from './pages/CreditCard';
-import History from './pages/History';
-import Investments from './pages/Investments';
-import Admin from './pages/Admin';
+import { Spinner } from './components/ui';
+
+const Login = lazy(() => import('./pages/Login'));
+const Home = lazy(() => import('./pages/Home'));
+const Budget = lazy(() => import('./pages/Budget'));
+const CalendarPage = lazy(() => import('./pages/Calendar'));
+const Expenses = lazy(() => import('./pages/Expenses'));
+const CreditCard = lazy(() => import('./pages/CreditCard'));
+const History = lazy(() => import('./pages/History'));
+const Investments = lazy(() => import('./pages/Investments'));
+const Admin = lazy(() => import('./pages/Admin'));
+
+function RouteFallback() {
+  return (
+    <div className="flex min-h-[50vh] items-center justify-center">
+      <Spinner />
+    </div>
+  );
+}
 
 export default function App() {
   const { user } = useAuth();
-  if (!user) return <Login />;
+  if (!user) {
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <Login />
+      </Suspense>
+    );
+  }
   return (
-    <Routes>
-      <Route element={<Layout />}>
-        <Route index element={<Home />} />
-        <Route path="orcamento" element={<Budget />} />
-        <Route path="calendario" element={<CalendarPage />} />
-        <Route path="lancar" element={<Expenses />} />
-        <Route path="cartao" element={<CreditCard />} />
-        <Route path="extrato" element={<History />} />
-        <Route path="investimentos" element={<Investments />} />
-        {user.is_admin && <Route path="admin" element={<Admin />} />}
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
+        <Route element={<Layout />}>
+          <Route index element={<Home />} />
+          <Route path="orcamento" element={<Budget />} />
+          <Route path="calendario" element={<CalendarPage />} />
+          <Route path="lancar" element={<Expenses />} />
+          <Route path="cartao" element={<CreditCard />} />
+          <Route path="extrato" element={<History />} />
+          <Route path="investimentos" element={<Investments />} />
+          {user.is_admin && <Route path="admin" element={<Admin />} />}
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
+    </Suspense>
   );
 }
 

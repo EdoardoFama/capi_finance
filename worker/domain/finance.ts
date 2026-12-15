@@ -1,0 +1,153 @@
+import { HTTPException } from 'hono/http-exception';
+
+function badDomain(message: string): never {
+  throw new HTTPException(400, { message });
+}
+
+export const isDate = (s: string): boolean =>
+  /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+
+/** Retorna [início, fim) do mês no formato YYYY-MM-DD */
+export function monthRange(month: string | undefined): readonly [string, string] {
+  if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    badDomain('Mês inválido (use YYYY-MM)');
+  }
+  const [y, m] = month.split('-').map(Number);
+  const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
+  return [`${month}-01`, `${next}-01`] as const;
+}
+
+/** Soma ou subtrai meses de um YYYY-MM */
+export function addMonthsYM(ym: string, delta: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+/** Soma meses a uma data ISO (YYYY-MM-DD), limitando ao último dia do mês destino */
+export function addMonthsToDate(isoDate: string, monthsToAdd: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const targetMonthIndex = m - 1 + monthsToAdd;
+  const targetYear = y + Math.floor(targetMonthIndex / 12);
+  const targetMonth = ((targetMonthIndex % 12) + 12) % 12 + 1;
+  const daysInMonth = new Date(targetYear, targetMonth, 0).getDate();
+  const targetDay = Math.min(d, daysInMonth);
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${targetYear}-${pad(targetMonth)}-${pad(targetDay)}`;
+}
+
+/** Valida e resolve o mês de referência (YYYY-MM), caindo para o mês da data se omitido */
+export function resolveRefMonth(raw: unknown, fallbackIsoDate: string): string {
+  if (raw === undefined || raw === null || raw === '') return fallbackIsoDate.slice(0, 7);
+  if (typeof raw !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(raw.trim())) {
+    badDomain('Mês de referência inválido (use YYYY-MM)');
+  }
+  return raw.trim();
+}
+
+/**
+ * Gera a data real (spent_on) e o mês de referência (reference_month) de cada parcela.
+ * - Parcela 1: mantém a data real da compra e o mês de referência escolhido pelo usuário.
+ * - Parcelas 2..N: alinhadas no dia 21 do mês anterior à fatura (fechamento/virada),
+ *   com reference_month apontando para o mês da fatura correspondente.
+ */
+export function computeInstallmentEntry(
+  spentOn: string,
+  installmentIndex: number,
+  firstRefMonth: string,
+  closingDay = 21,
+): { spent_on: string; reference_month: string } {
+  if (installmentIndex === 1) {
+    return { spent_on: spentOn, reference_month: firstRefMonth };
+  }
+  const day = Number(spentOn.slice(8, 10));
+  const spentYM = spentOn.slice(0, 7);
+  const firstInvoiceMonth = day >= closingDay ? addMonthsYM(spentYM, 1) : spentYM;
+  const targetInvoiceMonth = addMonthsYM(firstInvoiceMonth, installmentIndex - 1);
+  const prevMonth = addMonthsYM(targetInvoiceMonth, -1);
+  const dStr = String(closingDay).padStart(2, '0');
+  return {
+    spent_on: `${prevMonth}-${dStr}`,
+    reference_month: targetInvoiceMonth,
+  };
+}
+
+/**
+ * Condição SQL da fatura do cartão (fecha dia 21, vence dia 27). Usa 2 binds (ver invoiceBinds).
+ * Fatura do mês M = compras no crédito (à vista ou parceladas) entre dia 21 de (M-1) e dia 20 de M.
+ */
+export const INVOICE_COND = `(spent_on >= ? AND spent_on < ?)`;
+
+export function invoiceBinds(month: string | undefined, closingDay = 21): [string, string] {
+  if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    badDomain('Mês inválido (use YYYY-MM)');
+  }
+  const prevKey = addMonthsYM(month, -1);
+  const d = String(closingDay).padStart(2, '0');
+  return [`${prevKey}-${d}`, `${month}-${d}`];
+}
+
+/**
+ * Consolida o saldo-base ao carregar uma conta de um mês anterior para um novo mês,
+ * subtraindo os gastos anteriores que ainda eram abatidos dinamicamente.
+ */
+export function computeCarryForwardBase(
+  prevInitialCents: number,
+  spentBeforeMonthCents: number,
+): number {
+  if (prevInitialCents <= 0) return 0;
+  return Math.max(0, prevInitialCents - Math.max(0, spentBeforeMonthCents));
+}
+
+/**
+ * Calcula a valorização líquida refletida na categoria de investimentos do mês
+ * (rendimento acumulado menos saques no mês, nunca negativo).
+ */
+export function computeInvestmentNetCategoryCents(
+  yieldCents: number,
+  withdrawnCents: number,
+): number {
+  return Math.max(0, yieldCents - withdrawnCents);
+}
+
+/** Identifica a categoria de investimentos vinculada (respeitando opt-out -1) */
+export function findInvestmentCategory<
+  T extends { id: number; name: string; is_investment?: number },
+>(cats: T[]): T | undefined {
+  const explicit = cats.find((c) => Number(c.is_investment) === 1);
+  if (explicit) return explicit;
+  if (cats.some((c) => Number(c.is_investment) === -1)) return undefined;
+  return (
+    cats.find((c) => /^(investimentos?|aportes?)$/i.test((c.name || '').trim())) ??
+    cats.find((c) => /investiment|aporte/i.test(c.name || ''))
+  );
+}
+
+export function getTodayBrasilia(now: Date = new Date()): string {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return formatter.format(now);
+}
+
+export function getNowBrasiliaDateTime(now: Date = new Date()): { date: string; time: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(now);
+  const map = new Map(parts.map((p) => [p.type, p.value]));
+  const hour = map.get('hour') === '24' ? '00' : map.get('hour') || '00';
+  return {
+    date: `${map.get('year')}-${map.get('month')}-${map.get('day')}`,
+    time: `${hour}:${map.get('minute')}`,
+  };
+}

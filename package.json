@@ -8,6 +8,8 @@
     "dev": "concurrently -k -n api,web -c green,cyan \"wrangler dev --port 8787\" \"vite\"",
     "build": "vite build",
     "deploy": "vite build && wrangler deploy",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
     "icons": "node scripts/gen-icons.mjs",
     "seed:gen": "node scripts/gen-seed.mjs",
@@ -35,6 +37,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.6",
+    "vitest": "^5.1.2",
     "wrangler": "^4.158.0"
   }
 }

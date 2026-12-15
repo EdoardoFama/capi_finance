@@ -364,7 +364,7 @@ export function resolveCategoryHint(text: string): string {
   if (/posto|gasolina|combust[ií]vel|ipiranga|shell|petrobras/i.test(s)) return 'GASOLINA';
   if (/uber|99app|99\s*app|99taxis|estacionamento|parking|oficina|mecanic|auto\s*pe[cç]as/i.test(s)) return 'CARRO';
   if (/mercado|supermercado|atacadao|atacad[aã]o|assai|assa[ií]|carrefour|pao\s*de\s*a[cç]ucar|hortifruti|feira|sacolao|sacol[aã]o/i.test(s)) return 'FEIRA';
-  if (/mcdonald|burger|bk|pizza|ifood|habib|subway|restaurante|bar|padaria|lanche|cafeteria|choperia|sorvete|a[cç]ai/i.test(s)) return 'LANCHE/ETC';
+  if (/mcdonald|burger|\bbk\b|pizza|ifood|habib|subway|restaurante|\bbar\b|padaria|lanche|cafeteria|choperia|sorvete|a[cç]ai/i.test(s)) return 'LANCHE/ETC';
   if (/farm[aá]cia|drogaria|drogasil|pague\s*menos|panvel|raia|droga\s*raia/i.test(s)) return 'FARMÁCIA';
   if (/condom[ií]nio/i.test(s)) return 'CONDOMÍNIO-F';
   if (/energia|enel|cpfl|cemig|copel|elektro/i.test(s)) return 'ENERGIA-F';
