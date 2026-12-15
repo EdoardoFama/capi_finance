@@ -604,4 +604,54 @@ export const updateReminder = (
 export const deleteReminder = (id: number) =>
   api<{ ok: boolean }>(`/reminders/${id}`, { method: 'DELETE' });
 
+export type GlobalSearchResult = {
+  query: string;
+  expenses: {
+    id: number;
+    category_id: number;
+    category_name: string;
+    amount_cents: number;
+    title: string;
+    description: string;
+    spent_on: string;
+    reference_month: string;
+    payment_method: string;
+    account_id: string;
+    installment_current: number;
+    installment_total: number;
+  }[];
+  expenses_total_count: number;
+  expenses_total_cents: number;
+  inflows: {
+    id: number;
+    account_id: string;
+    amount_cents: number;
+    description: string;
+    note: string;
+    received_on: string;
+    reference_month: string;
+  }[];
+  reminders: {
+    id: number;
+    title: string;
+    date: string;
+    time: string | null;
+    amount_cents: number | null;
+    is_completed: number;
+    category_name: string | null;
+  }[];
+  categories: {
+    id: number;
+    name: string;
+    budget_cents: number;
+    is_fixed: number;
+    icon: string;
+    note: string;
+  }[];
+};
+
+export const globalSearch = (q: string) =>
+  api<GlobalSearchResult>(`/search?q=${encodeURIComponent(q)}`);
+
+
 

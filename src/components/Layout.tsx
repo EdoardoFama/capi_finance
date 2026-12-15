@@ -10,11 +10,13 @@ import {
   IconList,
   IconLogout,
   IconPlus,
+  IconSearch,
   IconTrendingUp,
   IconWallet,
 } from './ui';
 import InstallPwaModal, { usePwaInstall } from './InstallPwaModal';
 import AutomationModal from './AutomationModal';
+import GlobalSearchModal from './GlobalSearchModal';
 import { getReminders, playSuccessSound, syncOfflineExpenses, updateUserPin } from '../api';
 import { scheduleRemindersNotifications } from '../notifications';
 
@@ -46,6 +48,7 @@ export default function Layout() {
   const [showInstallModal, setShowInstallModal] = useState(false);
   const [showAutomationModal, setShowAutomationModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showSearchModal, setShowSearchModal] = useState(false);
   const { deferredPrompt, isStandalone, isIos } = usePwaInstall();
   const initial = (user?.username?.[0] ?? 'U').toUpperCase();
 
@@ -210,6 +213,19 @@ export default function Layout() {
       setTimeout(() => setPinInput(''), 450);
     }
   }, [pinInput, userPin]);
+
+  // Atalho global Ctrl+K / Cmd+K para abrir a Busca Global
+  useEffect(() => {
+    if (isLocked) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowSearchModal((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isLocked]);
 
   // Digitar PIN pelo teclado físico do computador
   useEffect(() => {
@@ -477,6 +493,26 @@ export default function Layout() {
             <IconPlus className="h-4 w-4 stroke-[2.6] shrink-0" />
             {!sidebarCollapsed && <span>Novo Lançamento</span>}
           </NavLink>
+
+          {/* Botão Busca Global (Ctrl+K) */}
+          <button
+            type="button"
+            onClick={() => setShowSearchModal(true)}
+            title="Busca Global (Ctrl+K)"
+            className={`mt-2 w-full flex items-center rounded-xl border border-white/[0.08] bg-zinc-900/70 py-2 text-xs font-medium text-zinc-400 hover:bg-zinc-800/90 hover:text-zinc-100 hover:border-emerald-500/30 transition ${
+              sidebarCollapsed ? 'justify-center px-0' : 'justify-between px-3'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <IconSearch className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              {!sidebarCollapsed && <span>Buscar tudo...</span>}
+            </span>
+            {!sidebarCollapsed && (
+              <kbd className="rounded-md border border-white/10 bg-zinc-950 px-1.5 py-0.5 text-[9px] font-bold text-zinc-500">
+                Ctrl+K
+              </kbd>
+            )}
+          </button>
         </div>
 
         {/* Links de Navegação Principal */}
@@ -792,6 +828,17 @@ export default function Layout() {
                 Detalhado
               </button>
             </div>
+
+            {/* Botão Busca Global (Lupa) */}
+            <button
+              type="button"
+              onClick={() => setShowSearchModal(true)}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300 active:scale-95"
+              title="Busca Global em todos os meses (Ctrl+K)"
+              aria-label="Busca Global"
+            >
+              <IconSearch className="h-4 w-4" />
+            </button>
 
             {/* Botão Modo Privacidade (Olhinho) */}
             <button
@@ -1159,6 +1206,8 @@ export default function Layout() {
         </div>
       </nav>
       </div>
+
+      <GlobalSearchModal isOpen={showSearchModal} onClose={() => setShowSearchModal(false)} />
     </div>
   );
 }

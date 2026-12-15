@@ -38,174 +38,9 @@ import {
   useCollapsible,
 } from '../components/ui';
 
-function AccountCard({
-  account,
-  month,
-  onUpdate,
-  onEdit,
-  onDelete,
-}: {
-  account: AccountBalance;
-  month: string;
-  onUpdate: (accountId: string, newInitialCents: number) => void;
-  onEdit?: () => void;
-  onDelete?: () => void;
-}) {
-  const info = {
-    id: account.account_id,
-    name: account.name,
-    color: account.color || ACCOUNT_DEFINITIONS.find((a) => a.id === account.account_id)?.color || '#10b981',
-  };
-
-  const toast = useToast();
-  const [val, setVal] = useState(
-    account.initial_cents ? (account.initial_cents / 100).toFixed(2).replace('.', ',') : '',
-  );
-  const [isSaving, setIsSaving] = useState(false);
-
-  useEffect(() => {
-    setVal(account.initial_cents ? (account.initial_cents / 100).toFixed(2).replace('.', ',') : '');
-  }, [account.initial_cents]);
-
-  async function handleSave() {
-    const parsed = parseBRL(val);
-    const newCents = parsed ?? 0;
-    if (newCents === account.initial_cents) return;
-
-    setIsSaving(true);
-    try {
-      await api('/accounts/balance', {
-        method: 'PUT',
-        body: { month, account_id: account.account_id, initial_cents: newCents },
-      });
-      onUpdate(account.account_id, newCents);
-      toast(`Saldo de ${info.name} atualizado!`);
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  const isNegative = account.current_cents < 0;
-  const spentPct =
-    account.initial_cents > 0
-      ? Math.min(100, Math.round((account.spent_cents / account.initial_cents) * 100))
-      : account.spent_cents > 0
-      ? 100
-      : 0;
-
-  return (
-    <div
-      className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-950/90 p-4 shadow-lg transition-all duration-200 hover:border-white/20 hover:shadow-xl"
-      style={{
-        backgroundImage: `radial-gradient(circle at 100% 0%, ${info.color}18, transparent 65%)`,
-      }}
-    >
-      <div>
-        {/* Header da Conta */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <span
-              className="inline-block h-2.5 w-2.5 shrink-0 rounded-full ring-2 ring-white/10"
-              style={{ backgroundColor: info.color }}
-            />
-            <span className="truncate text-xs font-extrabold tracking-wider text-zinc-200 uppercase">
-              {info.name}
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            {onEdit && (
-              <button
-                type="button"
-                onClick={onEdit}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200 transition"
-                title={`Editar conta ${info.name}`}
-              >
-                <IconEdit className="h-3 w-3" />
-              </button>
-            )}
-            {onDelete && (
-              <button
-                type="button"
-                onClick={onDelete}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-zinc-500 hover:bg-red-500/20 hover:text-red-400 transition"
-                title={`Excluir conta ${info.name}`}
-              >
-                <IconTrash className="h-3 w-3" />
-              </button>
-            )}
-            <Link
-              to={`/lancar?conta=${account.account_id}`}
-              title={`Lançar em ${info.name}`}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/[0.06] bg-zinc-900/80 text-zinc-400 transition hover:border-emerald-500/40 hover:bg-emerald-500/15 hover:text-emerald-300"
-            >
-              <IconPlus className="h-3 w-3" />
-            </Link>
-          </div>
-        </div>
-
-        {/* Saldo Atual (Restante) */}
-        <div className="mt-3.5">
-          <p className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
-            Saldo Disponível
-          </p>
-          <p
-            className={`mt-0.5 text-2xl font-extrabold tracking-tight tabular-nums ${
-              isNegative ? 'text-red-400' : 'text-white'
-            }`}
-          >
-            {formatBRL(account.current_cents)}
-          </p>
-        </div>
-
-        {/* Barra de progresso de consumo */}
-        <div className="mt-3">
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-900 ring-1 ring-inset ring-white/[0.05]">
-            <div
-              className={`h-full rounded-full transition-all duration-500 ${isNegative ? 'bg-red-500' : ''}`}
-              style={{
-                width: `${spentPct}%`,
-                backgroundColor: isNegative ? undefined : info.color,
-              }}
-            />
-          </div>
-          <div className="mt-1.5 flex items-center justify-between text-[10px] font-medium text-zinc-500">
-            <span>{spentPct}% usado</span>
-            <span className="tabular-nums">
-              {account.spent_cents > 0 ? `-${formatBRL(account.spent_cents)}` : 'Sem gastos'}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Campo aberto para editar o Saldo em Conta */}
-      <div className="mt-3.5 border-t border-white/[0.06] pt-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <label className="text-[11px] font-medium text-zinc-400">Saldo base:</label>
-          <div className="relative flex items-center rounded-lg border border-white/[0.08] bg-zinc-900/90 px-2 py-1 focus-within:border-emerald-400 focus-within:ring-1 focus-within:ring-emerald-400">
-            <span className="text-[10px] font-semibold text-zinc-500 mr-1 select-none">R$</span>
-            <input
-              type="text"
-              inputMode="decimal"
-              placeholder="0,00"
-              value={val}
-              onChange={(e) => setVal(formatCurrencyInput(e.target.value))}
-              onBlur={handleSave}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.currentTarget.blur();
-                }
-              }}
-              disabled={isSaving}
-              className="w-20 bg-transparent text-right text-xs font-bold text-zinc-100 tabular-nums outline-none disabled:opacity-50"
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
+import AccountCard from '../components/home/AccountCard';
+import TopExpensesAndHeatmap from '../components/home/TopExpensesAndHeatmap';
+import UserAccountModals from '../components/home/UserAccountModals';
 
 export default function Home() {
   const { month } = useMonth();
@@ -1394,132 +1229,11 @@ export default function Home() {
             </CollapsibleContent>
           </section>
 
-          {/* ================= ITENS 65 E 68: TOP 5 MAIORES GASTOS & HEATMAP DE CALOR ================= */}
-          <div className="order-4 xl:order-none grid grid-cols-1 lg:grid-cols-12 xl:grid-cols-1 gap-4 pt-2 xl:pt-0">
-            {/* Item 65: Top 5 Maiores Gastos do Mês */}
-            <Card className="lg:col-span-6 xl:col-span-1 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                    <span>🏆</span> Top 5 Maiores Gastos do Mês
-                  </h3>
-                  <p className="text-[11px] text-zinc-400">
-                    Os maiores desembolsos individuais registrados no período
-                  </p>
-                </div>
-                <Link to="/extrato" className="text-xs font-bold text-emerald-400 hover:underline">
-                  Ver todos →
-                </Link>
-              </div>
-
-              {!data.top_expenses || data.top_expenses.length === 0 ? (
-                <p className="py-6 text-center text-xs text-zinc-500">Nenhum gasto lançado neste mês.</p>
-              ) : (
-                <div className="space-y-2">
-                  {data.top_expenses.map((exp, idx) => (
-                    <Link
-                      key={exp.id}
-                      to={`/extrato?busca=${encodeURIComponent(exp.title || exp.category_name)}`}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-zinc-900/50 p-2.5 hover:border-white/15 transition"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-zinc-800 text-[11px] font-black text-emerald-300">
-                          #{idx + 1}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-white truncate">
-                            {exp.title || exp.category_name}
-                          </p>
-                          <p className="text-[10px] text-zinc-500 truncate">
-                            {getCategoryIcon(exp.category_name)} {exp.category_name} • {exp.spent_on.split('-')[2]}/{exp.spent_on.split('-')[1]}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-xs font-extrabold text-rose-300 tabular-nums shrink-0">
-                        {formatBRL(exp.amount_cents)}
-                      </span>
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </Card>
-
-            {/* Item 68: Heatmap (Mapa de Calor) de Gastos Diários */}
-            <Card className="lg:col-span-6 xl:col-span-1 space-y-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                    <span>🔥</span> Mapa de Calor de Gastos (Heatmap)
-                  </h3>
-                  <p className="text-[11px] text-zinc-400">
-                    Intensidade diária de gastos ao longo dos dias do mês
-                  </p>
-                </div>
-                <Link to="/calendario" className="text-xs font-bold text-emerald-400 hover:underline">
-                  Calendário →
-                </Link>
-              </div>
-
-              {(() => {
-                const [y, m] = month.split('-').map(Number);
-                const daysCount = new Date(y, m, 0).getDate();
-                const map = new Map<string, { total: number; count: number }>();
-                (data.daily_heatmap ?? []).forEach((h) =>
-                  map.set(h.date, { total: h.total_cents, count: h.count }),
-                );
-                const maxDayTotal = Math.max(
-                  ...(data.daily_heatmap ?? []).map((h) => h.total_cents),
-                  1,
-                );
-
-                return (
-                  <div className="space-y-3 pt-1">
-                    <div className="grid grid-cols-7 gap-1.5">
-                      {Array.from({ length: daysCount }).map((_, idx) => {
-                        const d = idx + 1;
-                        const dateStr = `${month}-${String(d).padStart(2, '0')}`;
-                        const info = map.get(dateStr);
-                        const total = info?.total ?? 0;
-                        const ratio = total > 0 ? total / maxDayTotal : 0;
-
-                        const cellColor =
-                          total === 0
-                            ? 'bg-zinc-900/70 border-white/[0.04] text-zinc-600'
-                            : ratio > 0.75
-                            ? 'bg-rose-500/80 border-rose-400 text-white font-extrabold shadow-sm shadow-rose-500/30'
-                            : ratio > 0.4
-                            ? 'bg-amber-500/60 border-amber-400/60 text-white font-bold'
-                            : 'bg-emerald-500/35 border-emerald-500/40 text-emerald-200 font-semibold';
-
-                        return (
-                          <Link
-                            key={dateStr}
-                            to="/calendario"
-                            title={`Dia ${d}: ${total > 0 ? `${formatBRL(total)} (${info?.count} gastos)` : 'Zero gastos!'}`}
-                            className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-[10px] tabular-nums transition hover:scale-105 ${cellColor}`}
-                          >
-                            <span>{d}</span>
-                          </Link>
-                        );
-                      })}
-                    </div>
-
-                    <div className="flex items-center justify-between text-[10px] text-zinc-500 pt-1 border-t border-white/[0.05]">
-                      <span>Dias sem gastos ficam neutros</span>
-                      <div className="flex items-center gap-1.5">
-                        <span>Menor</span>
-                        <span className="h-2.5 w-2.5 rounded bg-zinc-900 border border-white/10" />
-                        <span className="h-2.5 w-2.5 rounded bg-emerald-500/40" />
-                        <span className="h-2.5 w-2.5 rounded bg-amber-500/60" />
-                        <span className="h-2.5 w-2.5 rounded bg-rose-500/80" />
-                        <span>Maior</span>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
-            </Card>
-          </div>
+          <TopExpensesAndHeatmap
+            month={month}
+            topExpenses={data.top_expenses}
+            dailyHeatmap={data.daily_heatmap}
+          />
           </div>
 
           {/* Coluna Principal Esquerda no Desktop: Categorias Fixas e Variáveis */}
@@ -1998,141 +1712,28 @@ export default function Home() {
         </>
       )}
 
-      {/* Modal: Adicionar Nova Conta do Usuário */}
-      <Modal
-        isOpen={isAddUserAccountOpen}
-        onClose={() => setIsAddUserAccountOpen(false)}
-        maxWidth="max-w-sm"
-      >
-        <h3 className="text-lg font-bold text-white">Nova Conta / Benefício</h3>
-        <p className="text-xs text-zinc-400 mt-0.5">Ex: Nubank, Inter, Alelo, VR, Flash...</p>
-
-        <form onSubmit={handleCreateUserAccount} className="mt-4 space-y-3.5">
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-              Nome da Conta / Cartão
-            </label>
-            <input
-              value={newAccName}
-              onChange={(e) => setNewAccName(e.target.value)}
-              placeholder="EX: NUBANK, ALELO..."
-              className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold outline-none uppercase focus:border-emerald-500/60"
-              required
-            />
-          </div>
-
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-              Saldo Inicial do Mês (Opcional)
-            </label>
-            <input
-              placeholder="0,00"
-              inputMode="decimal"
-              value={newAccBalance}
-              onChange={(e) => setNewAccBalance(formatCurrencyInput(e.target.value))}
-              className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold tabular-nums outline-none focus:border-emerald-500/60"
-            />
-          </div>
-
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-              Cor de Identificação
-            </label>
-            <div className="flex items-center gap-3">
-              <input
-                type="color"
-                value={newAccColor}
-                onChange={(e) => setNewAccColor(e.target.value)}
-                className="h-10 w-14 rounded-xl border border-white/[0.08] bg-zinc-900 cursor-pointer p-1"
-              />
-              <span className="text-xs font-mono font-bold text-zinc-300">{newAccColor}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 pt-3">
-            <button
-              type="button"
-              onClick={() => setIsAddUserAccountOpen(false)}
-              className="flex-1 rounded-xl border border-white/[0.08] bg-zinc-900 py-2.5 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white"
-            >
-              Cancelar
-            </button>
-            <button
-              disabled={isCreatingAcc}
-              className="flex-1 rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-300 transition disabled:opacity-50"
-            >
-              {isCreatingAcc ? 'Criando…' : 'Criar Conta'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Modal: Editar Conta do Usuário */}
-      <Modal
-        isOpen={Boolean(isEditUserAccountOpen && editingUserAccount)}
-        onClose={() => setIsEditUserAccountOpen(false)}
-        maxWidth="max-w-sm"
-      >
-        {editingUserAccount && (
-          <div>
-            <h3 className="text-lg font-bold text-white">Editar Conta / Benefício</h3>
-            <p className="text-xs text-zinc-400 mt-0.5">Altere o nome, cor ou exclua esta conta.</p>
-
-            <form onSubmit={handleSaveEditUserAccount} className="mt-4 space-y-3.5">
-              <div>
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-                  Nome da Conta
-                </label>
-                <input
-                  value={editAccName}
-                  onChange={(e) => setEditAccName(e.target.value)}
-                  className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold outline-none uppercase focus:border-emerald-500/60"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-                  Cor de Identificação
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="color"
-                    value={editAccColor}
-                    onChange={(e) => setEditAccColor(e.target.value)}
-                    className="h-10 w-14 rounded-xl border border-white/[0.08] bg-zinc-900 cursor-pointer p-1"
-                  />
-                  <span className="text-xs font-mono font-bold text-zinc-300">{editAccColor}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleDeleteUserAccount(editingUserAccount)}
-                  className="flex items-center justify-center gap-1 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-bold text-red-300 hover:bg-red-500/20 transition"
-                  title="Excluir conta"
-                >
-                  <IconTrash className="h-4 w-4" /> Excluir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsEditUserAccountOpen(false)}
-                  className="flex-1 rounded-xl border border-white/[0.08] bg-zinc-900 py-2 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                >
-                  Cancelar
-                </button>
-                <button
-                  disabled={isSavingEditAcc}
-                  className="flex-1 rounded-xl bg-emerald-400 py-2 text-xs font-extrabold text-black hover:bg-emerald-300 transition disabled:opacity-50"
-                >
-                  {isSavingEditAcc ? 'Salvando…' : 'Salvar'}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-      </Modal>
+      <UserAccountModals
+        isAddOpen={isAddUserAccountOpen}
+        onCloseAdd={() => setIsAddUserAccountOpen(false)}
+        newAccName={newAccName}
+        setNewAccName={setNewAccName}
+        newAccBalance={newAccBalance}
+        setNewAccBalance={setNewAccBalance}
+        newAccColor={newAccColor}
+        setNewAccColor={setNewAccColor}
+        isCreatingAcc={isCreatingAcc}
+        onCreateAccount={handleCreateUserAccount}
+        isEditOpen={isEditUserAccountOpen}
+        onCloseEdit={() => setIsEditUserAccountOpen(false)}
+        editingAccount={editingUserAccount}
+        editAccName={editAccName}
+        setEditAccName={setEditAccName}
+        editAccColor={editAccColor}
+        setEditAccColor={setEditAccColor}
+        isSavingEditAcc={isSavingEditAcc}
+        onSaveEditAccount={handleSaveEditUserAccount}
+        onDeleteAccount={handleDeleteUserAccount}
+      />
 
       {/* Botão flutuante (tablet retrato; no Desktop >= 1024px o botão já fica fixo no topo da Sidebar) */}
       <Link

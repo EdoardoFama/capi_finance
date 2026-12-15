@@ -11,6 +11,7 @@ import {
   monthRange,
   resolveRefMonth,
 } from '../worker/domain/finance';
+import { parseSearchAmountCents } from '../worker/routes/search';
 
 describe('monthRange', () => {
   it('retorna início e fim exclusivos de um mês comum', () => {
@@ -158,5 +159,21 @@ describe('computeInvestmentNetCategoryCents e findInvestmentCategory', () => {
       { id: 2, name: 'Investimentos', is_investment: 0 },
     ];
     expect(findInvestmentCategory(cats)?.id).toBe(2);
+  });
+});
+
+describe('parseSearchAmountCents (Busca Global por valor)', () => {
+  it('interpreta valores monetários em múltiplos formatos', () => {
+    expect(parseSearchAmountCents('410')).toBe(41_000);
+    expect(parseSearchAmountCents('18,90')).toBe(1_890);
+    expect(parseSearchAmountCents('R$ 95,87')).toBe(9_587);
+    expect(parseSearchAmountCents('1.250,50')).toBe(125_050);
+    expect(parseSearchAmountCents('150.25')).toBe(15_025);
+  });
+
+  it('retorna null para termos de texto comuns', () => {
+    expect(parseSearchAmountCents('Assaí')).toBeNull();
+    expect(parseSearchAmountCents('Amazon 2026')).toBeNull();
+    expect(parseSearchAmountCents('0')).toBeNull();
   });
 });
