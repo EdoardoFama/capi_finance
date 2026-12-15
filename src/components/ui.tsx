@@ -323,13 +323,13 @@ export function CollapsibleContent({
   return (
     <div
       aria-hidden={!isOpen}
-      className={`grid transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+      className={`grid grid-cols-1 transition-[grid-template-rows,opacity] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
         isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
       } ${className}`}
     >
-      <div className={`min-h-0 ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'}`}>
+      <div className={`min-h-0 min-w-0 ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'}`}>
         <div
-          className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`min-w-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             isOpen ? 'translate-y-0' : '-translate-y-1.5'
           } ${innerClassName}`}
         >

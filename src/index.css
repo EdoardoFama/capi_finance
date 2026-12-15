@@ -58,17 +58,38 @@ input::-webkit-inner-spin-button {
 /* Scrollbar elegante para tabelas e listas */
 ::-webkit-scrollbar {
   width: 6px;
-  height: 6px;
+  height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(9, 9, 11, 0.6);
+  background: rgba(9, 9, 11, 0.75);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(63, 63, 70, 0.6);
+  background: rgba(82, 82, 91, 0.75);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(82, 82, 91, 0.9);
+  background: rgba(113, 113, 122, 0.95);
+}
+
+/* Scrollbar horizontal mais visível para planilhas largas */
+.table-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(113, 113, 122, 0.85) rgba(24, 24, 27, 0.9);
+}
+.table-scrollbar::-webkit-scrollbar {
+  height: 10px;
+}
+.table-scrollbar::-webkit-scrollbar-track {
+  background: rgba(24, 24, 27, 0.95);
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.table-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.8);
+  border-radius: 9999px;
+  border: 2px solid rgba(24, 24, 27, 0.95);
+}
+.table-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(16, 185, 129, 0.75);
 }
 
 .pb-safe {
