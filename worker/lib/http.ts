@@ -72,8 +72,11 @@ export const REMINDER_SELECT = `SELECT r.id, r.user_id, r.title, r.date, r.time,
   r.category_id, c.name AS category_name, r.is_completed, r.notify, r.recurrence, r.created_at
   FROM reminders r LEFT JOIN categories c ON c.id = r.category_id AND c.user_id = r.user_id`;
 
-// Helper para assegurar tabelas de saques de investimentos e vínculo de categoria
+let investmentTablesEnsured = false;
+
+// Helper para assegurar tabelas de saques de investimentos e vínculo de categoria (executado 1x por instância)
 export async function ensureInvestmentTables(db: D1Database) {
+  if (investmentTablesEnsured) return;
   try {
     await db.batch([
       db.prepare(`CREATE TABLE IF NOT EXISTS investment_withdrawals (
@@ -99,6 +102,7 @@ export async function ensureInvestmentTables(db: D1Database) {
   } catch {
     // Coluna já existe
   }
+  investmentTablesEnsured = true;
 }
 
 export async function ensureUserHasInvestmentCategory(db: D1Database, uid: number) {
@@ -124,8 +128,11 @@ export async function ensureUserHasInvestmentCategory(db: D1Database, uid: numbe
   return created ?? null;
 }
 
-// Helper para assegurar tabelas de orçamento e ganhos mensais
+let monthlyBudgetTablesEnsured = false;
+
+// Helper para assegurar tabelas de orçamento e ganhos mensais (executado 1x por instância)
 export async function ensureMonthlyBudgetTables(db: D1Database) {
+  if (monthlyBudgetTablesEnsured) return;
   try {
     await db.batch([
       db.prepare(`CREATE TABLE IF NOT EXISTS category_monthly_budgets (
@@ -154,6 +161,7 @@ export async function ensureMonthlyBudgetTables(db: D1Database) {
   } catch {
     // Continua se já existem
   }
+  monthlyBudgetTablesEnsured = true;
 }
 
 export async function assertCategory(c: { env: Env }, categoryId: number, userId: number) {

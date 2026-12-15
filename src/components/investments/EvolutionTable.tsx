@@ -4,7 +4,7 @@ import type {
   InvestmentSnapshot,
   LinkedInvestmentCategory,
 } from '../../api';
-import { formatBRL } from '../../format';
+import { formatBRL, formatMonthHeader } from '../../format';
 import {
   Card,
   CollapseButton,
@@ -13,17 +13,6 @@ import {
   IconTrash,
   useCollapsible,
 } from '../ui';
-
-const MONTH_NAMES = [
-  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
-];
-
-function formatMonthHeader(ym: string) {
-  if (!ym || !ym.includes('-')) return ym;
-  const [y, m] = ym.split('-').map(Number);
-  return `${MONTH_NAMES[(m || 1) - 1].slice(0, 3).toUpperCase()}/${String(y).slice(2)}`;
-}
 
 export type MonthlySummaryItem = {
   totalBalance: number;

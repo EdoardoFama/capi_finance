@@ -60,7 +60,7 @@ creditCardRoutes.get('/credit-card/invoice', async (c) => {
     string,
     { category_id: number; category_name: string; total_cents: number; count: number }
   >();
-  for (const exp of expenses as any[]) {
+  for (const exp of expenses as { category_id: number; category_name?: string; amount_cents?: number }[]) {
     const key = String(exp.category_id);
     const prev = byCategoryMap.get(key) || {
       category_id: Number(exp.category_id),
@@ -81,38 +81,39 @@ creditCardRoutes.get('/credit-card/invoice', async (c) => {
     histMonths.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
   }
 
-  const history = await Promise.all(
-    histMonths.map(async (m) => {
-      const row = await c.env.DB.prepare(
+  const nextMonthDate = new Date(currY, currM, 1);
+  const nextMonthStr = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}`;
+
+  // Histórico (6 meses) + projeção do próximo mês + gastos pós-fechamento em 1 único DB.batch()
+  const batchStmts: D1PreparedStatement[] = [
+    ...histMonths.map((m) =>
+      c.env.DB.prepare(
         `SELECT COALESCE(SUM(amount_cents), 0) AS total_cents
          FROM expenses
          WHERE user_id = ? AND payment_method = 'credit' AND ${INVOICE_COND}`,
-      )
-        .bind(uid, ...invoiceBinds(m))
-        .first<{ total_cents: number }>();
-      return {
-        month: m,
-        total_cents: row?.total_cents ?? 0,
-      };
-    }),
-  );
+      ).bind(uid, ...invoiceBinds(m)),
+    ),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
+       WHERE user_id = ? AND payment_method = 'credit' AND ${INVOICE_COND}`,
+    ).bind(uid, ...invoiceBinds(nextMonthStr)),
+    c.env.DB.prepare(
+      `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
+       WHERE user_id = ? AND payment_method = 'credit' AND COALESCE(installment_total, 1) <= 1
+         AND spent_on >= ? AND spent_on < ?`,
+    ).bind(uid, `${month}-21`, `${nextMonthStr}-01`),
+  ];
 
-  const nextMonthDate = new Date(currY, currM, 1);
-  const nextMonthStr = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}`;
-  const nextProjRow = await c.env.DB.prepare(
-    `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
-     WHERE user_id = ? AND payment_method = 'credit' AND ${INVOICE_COND}`,
-  )
-    .bind(uid, ...invoiceBinds(nextMonthStr))
-    .first<{ total: number }>();
-
-  const postClosingRow = await c.env.DB.prepare(
-    `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
-     WHERE user_id = ? AND payment_method = 'credit' AND COALESCE(installment_total, 1) <= 1
-       AND spent_on >= ? AND spent_on < ?`,
-  )
-    .bind(uid, `${month}-21`, `${nextMonthStr}-01`)
-    .first<{ total: number }>();
+  const batchResults = await c.env.DB.batch(batchStmts);
+  const history = histMonths.map((m, idx) => {
+    const row = batchResults[idx]?.results?.[0] as { total_cents?: number } | undefined;
+    return {
+      month: m,
+      total_cents: Number(row?.total_cents ?? 0),
+    };
+  });
+  const nextProjRow = batchResults[histMonths.length]?.results?.[0] as { total?: number } | undefined;
+  const postClosingRow = batchResults[histMonths.length + 1]?.results?.[0] as { total?: number } | undefined;
   const from21Cents = postClosingRow?.total ?? 0;
 
   return c.json({

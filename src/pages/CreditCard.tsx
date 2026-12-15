@@ -1027,7 +1027,9 @@ export default function CreditCard() {
                 {/* Ordenação */}
                 <CustomSelect
                   value={sortOrder}
-                  onChange={(val) => setSortOrder(val as any)}
+                  onChange={(val) =>
+                    setSortOrder(val as 'recent' | 'date_desc' | 'date_asc' | 'amount_desc')
+                  }
                   options={[
                     { value: 'recent', label: 'Compra mais recente primeiro' },
                     { value: 'date_desc', label: 'Data na fatura (31 → 1)' },

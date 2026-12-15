@@ -13,7 +13,7 @@ import {
   type UserAccount,
 } from '../api';
 import { useMonth, useToast, useConfirm, useViewMode } from '../context';
-import { centsToInput, formatBRL, formatCurrencyInput, monthLabel, parseBRL, shiftMonth, todayISO } from '../format';
+import { centsToInput, formatBRL, formatCurrencyInput, formatMonthHeader, monthLabel, parseBRL, shiftMonth, todayISO } from '../format';
 import {
   Card,
   CollapseButton,
@@ -34,17 +34,7 @@ import {
 import DistributionChart from '../components/DistributionChart';
 import EvolutionTable from '../components/investments/EvolutionTable';
 import WithdrawalsTab from '../components/investments/WithdrawalsTab';
-
-const MONTH_NAMES = [
-  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
-];
-
-function formatMonthHeader(ym: string) {
-  if (!ym || !ym.includes('-')) return ym;
-  const [y, m] = ym.split('-').map(Number);
-  return `${MONTH_NAMES[(m || 1) - 1].slice(0, 3).toUpperCase()}/${String(y).slice(2)}`;
-}
+import InvestmentsModals from '../components/investments/InvestmentsModals';
 
 export default function Investments() {
   const { month } = useMonth();
@@ -952,563 +942,67 @@ export default function Investments() {
         </>
       )}
 
-      {/* Modal: Atualizar Saldo do Mês (Meio 1) */}
-      <Modal
-        isOpen={isUpdateModalOpen}
-        onClose={() => setIsUpdateModalOpen(false)}
-        maxWidth="max-w-lg"
-      >
-        <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-          <div>
-            <h3 className="text-lg font-bold text-white">Atualizar Saldos do Mês</h3>
-            <p className="text-xs text-zinc-400">
-              Informe o valor íntegro atual de cada corretora. Eventuais saques feitos no mês são preservados separadamente!
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => openMonthEditor(shiftMonth(targetMonth, -1))}
-              className="h-8 w-8 rounded-lg bg-zinc-900 text-zinc-400 hover:text-white flex items-center justify-center text-sm border border-white/[0.08] transition"
-              title="Mês anterior"
-            >
-              ‹
-            </button>
-            <input
-              type="month"
-              value={targetMonth}
-              onClick={(e) => openNativePicker(e.currentTarget)}
-              onChange={(e) => openMonthEditor(e.target.value)}
-              className="bg-zinc-900 text-xs font-bold px-2.5 py-1.5 rounded-xl border border-white/[0.1] text-zinc-200 outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => openMonthEditor(shiftMonth(targetMonth, 1))}
-              className="h-8 w-8 rounded-lg bg-zinc-900 text-zinc-400 hover:text-white flex items-center justify-center text-sm border border-white/[0.08] transition"
-              title="Próximo mês"
-            >
-              ›
-            </button>
-          </div>
-        </div>
-
-        <form onSubmit={handleSaveMonth} className="mt-4 space-y-4">
-          <div className="max-h-[60vh] overflow-y-auto space-y-3 pr-1">
-            {data.accounts.map((acc) => {
-              const prevBal = getPreviousBalance(acc.id, targetMonth);
-              const withdrawnInMonth = withdrawalsByAccountMonth.byAccMonth.get(`${acc.id}_${targetMonth}`) ?? 0;
-              const defaultIntact = Math.max(0, prevBal - withdrawnInMonth);
-              const rawVal = formBalances[acc.id] ?? '';
-              const currentCents = rawVal.trim() ? (parseBRL(rawVal) ?? 0) : defaultIntact;
-              const netDiff = currentCents - prevBal;
-              const grossYield = netDiff + withdrawnInMonth;
-              const pct = prevBal > 0 ? ((grossYield / prevBal) * 100).toFixed(1) : null;
-
-              return (
-                <div
-                  key={acc.id}
-                  className="rounded-xl border border-white/[0.07] bg-zinc-900/50 p-3.5 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between flex-wrap gap-1">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: acc.color }}
-                      />
-                      <span className="font-bold text-sm text-zinc-100">{acc.name}</span>
-                    </div>
-                    <span className="text-[11px] text-zinc-500">
-                      Mês anterior:{' '}
-                      <button
-                        type="button"
-                        onClick={() => setFormBalances((prev) => ({ ...prev, [acc.id]: centsToInput(defaultIntact) }))}
-                        className="text-zinc-300 font-bold hover:text-emerald-400 hover:underline transition"
-                        title="Preencher com saldo base"
-                      >
-                        {formatBRL(prevBal)}
-                      </button>
-                    </span>
-                  </div>
-
-                  {withdrawnInMonth > 0 && (
-                    <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300 flex items-center justify-between">
-                      <span>↙ Saques realizados neste mês:</span>
-                      <strong>-{formatBRL(withdrawnInMonth)}</strong>
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="text-[10px] uppercase font-bold text-zinc-400 block mb-1">
-                      Valor Íntegro Atual na Corretora (R$)
-                    </label>
-                    <div className="relative">
-                      <input
-                        placeholder={centsToInput(defaultIntact) || '0,00'}
-                        inputMode="decimal"
-                        value={formBalances[acc.id] ?? ''}
-                        onFocus={(e) => {
-                          const target = e.target;
-                          setTimeout(() => target.select(), 50);
-                        }}
-                        onChange={(e) =>
-                          setFormBalances((prev) => ({ ...prev, [acc.id]: formatCurrencyInput(e.target.value) }))
-                        }
-                        className="w-full rounded-xl border border-white/[0.08] bg-zinc-950 px-3.5 py-2 text-sm text-white font-bold tabular-nums outline-none focus:border-emerald-500/60 pr-8"
-                      />
-                      {formBalances[acc.id] && (
-                        <button
-                          type="button"
-                          onClick={() => setFormBalances((prev) => ({ ...prev, [acc.id]: '' }))}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white bg-zinc-800 hover:bg-zinc-700 rounded-md text-xs w-5 h-5 flex items-center justify-center transition"
-                          title="Limpar campo"
-                        >
-                          ✕
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Valorização calculada automaticamente em tempo real */}
-                  <div className="flex items-center justify-between pt-1 text-xs px-1">
-                    <span className="text-[11px] text-zinc-500">Valorização calculada no mês:</span>
-                    <span
-                      className={`text-xs font-bold tabular-nums ${
-                        grossYield > 0
-                          ? 'text-emerald-400'
-                          : grossYield < 0
-                          ? 'text-rose-400'
-                          : 'text-zinc-500'
-                      }`}
-                    >
-                      {grossYield > 0 ? `+${formatBRL(grossYield)}` : formatBRL(grossYield)}
-                      {pct !== null && ` (${grossYield > 0 ? '+' : ''}${pct}%)`}
-                      {grossYield > 0 ? ' ↗' : grossYield < 0 ? ' ↘' : ''}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          <div className="flex items-center gap-2.5 pt-3 border-t border-white/[0.08]">
-            <button
-              type="button"
-              onClick={() => setIsUpdateModalOpen(false)}
-              className="flex-1 rounded-xl border border-white/[0.08] bg-zinc-900 py-2.5 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white transition"
-            >
-              Cancelar
-            </button>
-            <button
-              disabled={saving}
-              className="flex-1 rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-300 transition disabled:opacity-60"
-            >
-              {saving ? 'Salvando…' : 'Salvar Alterações'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Modal: Saque / Resgate de Investimento (Meio 2) */}
-      <Modal
-        isOpen={isRedeemOpen}
-        onClose={() => setIsRedeemOpen(false)}
-        maxWidth="max-w-md"
-      >
-        <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
-          <div>
-            <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              <IconArrowDownLeft className="h-5 w-5 text-amber-400" /> Registrar Saque de Investimento
-            </h3>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Atualiza imediatamente o valor íntegro da carteira, credita na conta destino e desconta do saldo da categoria de investimento.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleConfirmRedeem} className="mt-4 space-y-4">
-          {/* Seleção de Carteira de Origem */}
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Carteira de Origem (Saque)
-            </label>
-            <CustomSelect
-              value={String(redeemAccountId ?? '')}
-              onChange={(val) => setRedeemAccountId(Number(val))}
-              options={data.accounts.map((acc) => {
-                const bal = getAccountBalanceAtMonth(acc.id, redeemOpMonth) || getAccountLatestBalance(acc.id);
-                return {
-                  value: String(acc.id),
-                  label: `${acc.name} — Valor íntegro: ${formatBRL(bal)}`,
-                  badge: bal <= 0 ? 'Sem saldo' : undefined,
-                };
-              })}
-              searchPlaceholder="Buscar corretora..."
-            />
-            <div className="mt-1 flex items-center justify-between text-xs text-zinc-400">
-              <span>Valor íntegro disponível:</span>
-              <span className="font-bold text-zinc-200">{formatBRL(selectedRedeemBal)}</span>
-            </div>
-          </div>
-
-          {/* Seleção de Conta de Destino */}
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Conta de Destino (Receber Dinheiro)
-            </label>
-            <CustomSelect
-              value={redeemDestAccount}
-              onChange={setRedeemDestAccount}
-              options={
-                userAccounts.length === 0
-                  ? [{ value: 'nubank', label: 'NUBANK (Padrão)' }]
-                  : userAccounts.map((uAcc) => ({
-                      value: uAcc.slug,
-                      label: uAcc.name,
-                    }))
-              }
-              searchPlaceholder="Buscar conta..."
-            />
-          </div>
-
-          {/* Valor do Resgate */}
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-              Valor do Saque (R$)
-            </label>
-            <div className="relative">
-              <input
-                placeholder="0,00"
-                inputMode="decimal"
-                value={redeemAmount}
-                onFocus={(e) => e.target.select()}
-                onChange={(e) => setRedeemAmount(formatCurrencyInput(e.target.value))}
-                className={`w-full rounded-xl border bg-zinc-900 px-3.5 py-2.5 text-base text-white font-black tabular-nums outline-none transition pr-8 ${
-                  isRedeemOverLimit
-                    ? 'border-red-500/60 focus:ring-2 focus:ring-red-500/20'
-                    : 'border-white/[0.08] focus:border-amber-500/60'
-                }`}
-                required
-              />
-              {redeemAmount && (
-                <button
-                  type="button"
-                  onClick={() => setRedeemAmount('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 text-xs p-1"
-                  title="Limpar campo"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-
-            {/* Chips de Atalho de Valor */}
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {[10000, 50000, 100000, 200000].map((quickCents) => (
-                <button
-                  key={quickCents}
-                  type="button"
-                  onClick={() => setRedeemAmount(centsToInput(quickCents))}
-                  className="rounded-lg border border-white/[0.08] bg-zinc-900 px-2.5 py-1 text-[11px] font-bold text-zinc-300 hover:bg-zinc-800 transition"
-                >
-                  {formatBRL(quickCents)}
-                </button>
-              ))}
-              {selectedRedeemBal > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setRedeemAmount(centsToInput(selectedRedeemBal))}
-                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/20 transition"
-                >
-                  Sacar Tudo ({formatBRL(selectedRedeemBal)})
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Data e Motivo opcional */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-                Data do Saque
-              </label>
-              <input
-                type="date"
-                value={redeemDate}
-                onClick={(e) => openNativePicker(e.currentTarget)}
-                onChange={(e) => setRedeemDate(e.target.value)}
-                className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2 text-sm text-zinc-200 font-bold outline-none focus:border-amber-500/60"
-                required
-              />
-            </div>
-            <div>
-              <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1.5">
-                Motivo / Nota (Opcional)
-              </label>
-              <input
-                type="text"
-                placeholder="Ex: Reforma, emergência..."
-                value={redeemNote}
-                onChange={(e) => setRedeemNote(e.target.value)}
-                className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2 text-sm text-zinc-200 outline-none focus:border-amber-500/60"
-              />
-            </div>
-          </div>
-
-          {/* Card de Pré-visualização do Impacto no Valor Íntegro e Categoria */}
-          {parsedRedeemCents > 0 && (
-            <div
-              className={`rounded-xl border p-3 text-xs space-y-1.5 ${
-                isRedeemOverLimit
-                  ? 'border-red-500/30 bg-red-500/10 text-red-200'
-                  : 'border-white/[0.08] bg-zinc-900/60 text-zinc-300'
-              }`}
-            >
-              {isRedeemOverLimit ? (
-                <p className="font-bold text-red-400">
-                  ⚠️ O valor a sacar ({formatBRL(parsedRedeemCents)}) é maior que o valor íntegro disponível ({formatBRL(selectedRedeemBal)}).
-                </p>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">Novo valor íntegro ({selectedRedeemAcc?.name}):</span>
-                    <span className="font-bold text-zinc-100">
-                      {formatBRL(selectedRedeemBal)} ➔ <strong className="text-amber-300">{formatBRL(redeemRemainingCents)}</strong>
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-400">
-                      Crédito em {userAccounts.find((a) => a.slug === redeemDestAccount)?.name ?? 'Conta'}:
-                    </span>
-                    <span className="font-bold text-emerald-400">
-                      +{formatBRL(parsedRedeemCents)}
-                    </span>
-                  </div>
-                  {linkedCat && (
-                    <div className="flex items-center justify-between border-t border-white/[0.06] pt-1.5">
-                      <span className="text-zinc-400">Saldo na categoria {linkedCat.name}:</span>
-                      <span className="font-bold text-blue-300">
-                        {formatBRL(monthlySummaries[redeemOpMonth]?.netCategoryValue ?? 0)} ➔{' '}
-                        {formatBRL(
-                          Math.max(0, (monthlySummaries[redeemOpMonth]?.netCategoryValue ?? 0) - parsedRedeemCents),
-                        )}
-                      </span>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2.5 pt-3 border-t border-white/[0.08]">
-            <button
-              type="button"
-              onClick={() => setIsRedeemOpen(false)}
-              className="flex-1 rounded-xl border border-white/[0.08] bg-zinc-900 py-2.5 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white transition"
-            >
-              Cancelar
-            </button>
-            <button
-              disabled={redeeming || parsedRedeemCents <= 0 || isRedeemOverLimit}
-              className="flex-1 rounded-xl bg-amber-400 py-2.5 text-xs font-extrabold text-black hover:bg-amber-300 transition disabled:opacity-50"
-            >
-              {redeeming ? 'Processando…' : 'Confirmar Saque'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Modal: Configurar Categoria Vinculada na Home */}
-      <Modal
-        isOpen={isCategoryModalOpen}
-        onClose={() => setIsCategoryModalOpen(false)}
-        maxWidth="max-w-md"
-      >
-        <h3 className="text-lg font-bold text-white">Categoria de Investimento na Home</h3>
-        <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-          Escolha qual categoria recebe automaticamente a valorização líquida do mês (<strong>Valorização − Saques</strong>).
-          Por exemplo: se valorizou R$ 4.000 e você sacou R$ 2.000, ficam R$ 2.000 na categoria.
-        </p>
-
-        <div className="mt-4 space-y-2 max-h-64 overflow-y-auto pr-1">
-          {(data.categories ?? []).map((cat) => {
-            const isSelected = linkedCat?.id === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                disabled={linkingCat}
-                onClick={() => handleSelectLinkedCategory(String(cat.id))}
-                className={`w-full flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left text-xs font-bold transition ${
-                  isSelected
-                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
-                    : 'border-white/[0.08] bg-zinc-900/70 text-zinc-200 hover:bg-zinc-800'
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <span>{getCategoryIcon(cat.name, cat.icon)}</span>
-                  <span>{cat.name}</span>
-                </span>
-                {isSelected && <span className="text-emerald-400">✓ Vinculada</span>}
-              </button>
-            );
-          })}
-
-          {!linkedCat && (
-            <button
-              type="button"
-              disabled={linkingCat}
-              onClick={() => handleSelectLinkedCategory('create_default')}
-              className="w-full rounded-xl border border-dashed border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/20 transition"
-            >
-              + Criar e Vincular Categoria "INVESTIMENTOS"
-            </button>
-          )}
-
-          {linkedCat && (
-            <button
-              type="button"
-              disabled={linkingCat}
-              onClick={() => handleSelectLinkedCategory('none')}
-              className="w-full rounded-xl border border-white/[0.06] bg-zinc-950 px-3.5 py-2 text-xs font-semibold text-zinc-500 hover:text-zinc-300 transition"
-            >
-              Não atribuir a nenhuma categoria
-            </button>
-          )}
-        </div>
-      </Modal>
-
-      {/* Modal: Adicionar Nova Corretora */}
-      <Modal
-        isOpen={isAddAccountOpen}
-        onClose={() => setIsAddAccountOpen(false)}
-        maxWidth="max-w-sm"
-      >
-        <h3 className="text-lg font-bold text-white">Nova Corretora / Carteira</h3>
-        <p className="text-xs text-zinc-400 mt-0.5">Ex: XP, BTG, Nubank Caixinha, Inter...</p>
-
-        <form onSubmit={handleAddAccount} className="mt-4 space-y-3.5">
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-              Nome da Instituição
-            </label>
-            <input
-              value={newAccountName}
-              onChange={(e) => setNewAccountName(e.target.value)}
-              placeholder="EX: NUBANK RESERVA"
-              className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold outline-none uppercase focus:border-emerald-500/60"
-              required
-            />
-          </div>
-
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-              Saldo Já Existente (Opcional)
-            </label>
-            <input
-              value={newAccountInitial}
-              inputMode="decimal"
-              onChange={(e) => setNewAccountInitial(formatCurrencyInput(e.target.value))}
-              placeholder="0,00"
-              className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold tabular-nums outline-none focus:border-emerald-500/60"
-            />
-            <p className="text-[10px] text-zinc-500 mt-1">
-              Se você já tinha dinheiro guardado antes deste mês, informe aqui para iniciar a base sem contar como valorização nova.
-            </p>
-          </div>
-
-          <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-              Cor de Identificação
-            </label>
-            <div className="flex items-center gap-3">
-              <input
-                type="color"
-                value={newAccountColor}
-                onChange={(e) => setNewAccountColor(e.target.value)}
-                className="h-10 w-14 rounded-xl border border-white/[0.08] bg-zinc-900 cursor-pointer p-1"
-              />
-              <span className="text-xs font-mono font-bold text-zinc-300">{newAccountColor}</span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 pt-3">
-            <button
-              type="button"
-              onClick={() => setIsAddAccountOpen(false)}
-              className="flex-1 rounded-xl border border-white/[0.08] bg-zinc-900 py-2.5 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white"
-            >
-              Cancelar
-            </button>
-            <button className="flex-1 rounded-xl bg-emerald-400 py-2.5 text-xs font-extrabold text-black hover:bg-emerald-300">
-              Criar Corretora
-            </button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Modal: Editar Corretora */}
-      <Modal
-        isOpen={Boolean(isEditAccountOpen && editingAccount)}
-        onClose={() => setIsEditAccountOpen(false)}
-        maxWidth="max-w-sm"
-      >
-        {editingAccount && (
-          <div>
-            <h3 className="text-lg font-bold text-white">Editar Corretora</h3>
-            <p className="text-xs text-zinc-400 mt-0.5">Altere o nome, cor ou remova esta corretora.</p>
-
-            <form onSubmit={handleSaveEditAccount} className="mt-4 space-y-3.5">
-              <div>
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-                  Nome da Instituição
-                </label>
-                <input
-                  value={editAccountName}
-                  onChange={(e) => setEditAccountName(e.target.value)}
-                  className="w-full rounded-xl border border-white/[0.08] bg-zinc-900 px-3.5 py-2.5 text-sm text-white font-bold outline-none uppercase focus:border-emerald-500/60"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-                  Cor de Identificação
-                </label>
-                <div className="flex items-center gap-3">
-                  <input
-                    type="color"
-                    value={editAccountColor}
-                    onChange={(e) => setEditAccountColor(e.target.value)}
-                    className="h-10 w-14 rounded-xl border border-white/[0.08] bg-zinc-900 cursor-pointer p-1"
-                  />
-                  <span className="text-xs font-mono font-bold text-zinc-300">{editAccountColor}</span>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => handleDeleteAccount(editingAccount.id, editingAccount.name)}
-                  className="flex items-center justify-center gap-1 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs font-bold text-red-300 hover:bg-red-500/20 transition"
-                  title="Excluir corretora"
-                >
-                  <IconTrash className="h-4 w-4" /> Excluir
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsEditAccountOpen(false)}
-                  className="flex-1 rounded-xl border border-white/[0.08] bg-zinc-900 py-2 text-xs font-bold text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                >
-                  Cancelar
-                </button>
-                <button className="flex-1 rounded-xl bg-emerald-400 py-2 text-xs font-extrabold text-black hover:bg-emerald-300">
-                  Salvar
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-      </Modal>
+      <InvestmentsModals
+        accounts={data.accounts}
+        categories={data.categories ?? []}
+        userAccounts={userAccounts}
+        linkedCat={linkedCat ?? null}
+        monthlySummaries={monthlySummaries}
+        withdrawalsByAccMonth={withdrawalsByAccountMonth.byAccMonth}
+        getPreviousBalance={getPreviousBalance}
+        getAccountBalanceAtMonth={getAccountBalanceAtMonth}
+        getAccountLatestBalance={getAccountLatestBalance}
+        isUpdateModalOpen={isUpdateModalOpen}
+        setIsUpdateModalOpen={setIsUpdateModalOpen}
+        targetMonth={targetMonth}
+        openMonthEditor={openMonthEditor}
+        formBalances={formBalances}
+        setFormBalances={setFormBalances}
+        saving={saving}
+        handleSaveMonth={handleSaveMonth}
+        isRedeemOpen={isRedeemOpen}
+        setIsRedeemOpen={setIsRedeemOpen}
+        redeemAccountId={redeemAccountId}
+        setRedeemAccountId={setRedeemAccountId}
+        redeemDestAccount={redeemDestAccount}
+        setRedeemDestAccount={setRedeemDestAccount}
+        redeemAmount={redeemAmount}
+        setRedeemAmount={setRedeemAmount}
+        redeemDate={redeemDate}
+        setRedeemDate={setRedeemDate}
+        redeemNote={redeemNote}
+        setRedeemNote={setRedeemNote}
+        redeeming={redeeming}
+        redeemOpMonth={redeemOpMonth}
+        selectedRedeemAcc={selectedRedeemAcc}
+        selectedRedeemBal={selectedRedeemBal}
+        parsedRedeemCents={parsedRedeemCents}
+        isRedeemOverLimit={isRedeemOverLimit}
+        redeemRemainingCents={redeemRemainingCents}
+        handleConfirmRedeem={handleConfirmRedeem}
+        isCategoryModalOpen={isCategoryModalOpen}
+        setIsCategoryModalOpen={setIsCategoryModalOpen}
+        linkingCat={linkingCat}
+        handleSelectLinkedCategory={handleSelectLinkedCategory}
+        isAddAccountOpen={isAddAccountOpen}
+        setIsAddAccountOpen={setIsAddAccountOpen}
+        newAccountName={newAccountName}
+        setNewAccountName={setNewAccountName}
+        newAccountInitial={newAccountInitial}
+        setNewAccountInitial={setNewAccountInitial}
+        newAccountColor={newAccountColor}
+        setNewAccountColor={setNewAccountColor}
+        handleAddAccount={handleAddAccount}
+        isEditAccountOpen={isEditAccountOpen}
+        setIsEditAccountOpen={setIsEditAccountOpen}
+        editingAccount={editingAccount}
+        editAccountName={editAccountName}
+        setEditAccountName={setEditAccountName}
+        editAccountColor={editAccountColor}
+        setEditAccountColor={setEditAccountColor}
+        handleSaveEditAccount={handleSaveEditAccount}
+        handleDeleteAccount={handleDeleteAccount}
+      />
     </div>
   );
 }

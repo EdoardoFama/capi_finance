@@ -62,7 +62,9 @@ remindersRoutes.post('/reminders', async (c) => {
   // Replicação mensal para múltiplos meses selecionados
   let targetMonths: string[] = [];
   if (Array.isArray(data.months) && data.months.length > 0) {
-    targetMonths = data.months.filter((m: any) => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m));
+    targetMonths = data.months.filter(
+      (m: unknown): m is string => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m),
+    );
   } else if (recurrence === 'monthly') {
     const [y, m] = date.split('-').map(Number);
     for (let i = 0; i < 12; i++) {

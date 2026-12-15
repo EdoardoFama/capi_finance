@@ -137,15 +137,31 @@ dashboardRoutes.get('/dashboard', async (c) => {
     };
   });
 
-  // 1. Balances definidos pelo usuário: o saldo é "encadeado" entre meses.
-  //    Para o mês consultado usa-se a linha mais recente com month <= mês consultado
-  //    (assim o saldo do mês atual já vale para os meses seguintes até o usuário atualizar).
-  const { results: balanceRows } = await c.env.DB.prepare(
-    `SELECT account_id, month, initial_cents, updated_at
-     FROM account_balances
-     WHERE user_id = ? AND month <= ?
-     ORDER BY month DESC, updated_at DESC`,
-  ).bind(uid, month).all<{ account_id: string; month: string; initial_cents: number; updated_at: string }>();
+  // 1 & 2. Balances encadeados + contas configuradas pelo usuário em 1 único roundtrip
+  const [balanceRes, userAccRows] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT account_id, month, initial_cents, updated_at
+       FROM account_balances
+       WHERE user_id = ? AND month <= ?
+       ORDER BY month DESC, updated_at DESC`,
+    ).bind(uid, month),
+    c.env.DB.prepare(
+      'SELECT id, slug, name, color FROM user_accounts WHERE user_id = ? ORDER BY sort_order, id',
+    ).bind(uid),
+  ]);
+
+  const balanceRows = balanceRes.results as {
+    account_id: string;
+    month: string;
+    initial_cents: number;
+    updated_at: string;
+  }[];
+  const userAccountsList = userAccRows.results as {
+    id: number;
+    slug: string;
+    name: string;
+    color: string;
+  }[];
 
   const balancesMap: Record<string, { initial_cents: number; updated_at: string; month: string }> = {};
   for (const b of balanceRows) {
@@ -154,35 +170,40 @@ dashboardRoutes.get('/dashboard', async (c) => {
     }
   }
 
-  // 2. Busca contas configuradas pelo usuário
-  const userAccRows = await c.env.DB.prepare(
-    'SELECT id, slug, name, color FROM user_accounts WHERE user_id = ? ORDER BY sort_order, id',
-  )
-    .bind(uid)
-    .all<{ id: number; slug: string; name: string; color: string }>();
-
-  // Gastos criados APÓS a data/hora em que o saldo foi definido, do mês-base até o fim do mês consultado
-  const accounts = [];
-  for (const uAcc of userAccRows.results) {
+  // Gastos criados APÓS a data/hora em que o saldo foi definido, em 1 único DB.batch() (sem N+1)
+  const spentTargets: { slug: string; stmt: D1PreparedStatement }[] = [];
+  for (const uAcc of userAccountsList) {
     const b = balancesMap[uAcc.slug];
-    let spent_cents = 0;
     if (b && b.initial_cents > 0 && b.updated_at) {
-      const row = await c.env.DB.prepare(
-        `SELECT COALESCE(SUM(amount_cents), 0) AS total
-         FROM expenses
-         WHERE user_id = ?
-           AND account_id = ?
-           AND payment_method != 'credit'
-           AND spent_on >= ?
-           AND spent_on < ?
-           AND created_at >= ?`,
-      )
-        .bind(uid, uAcc.slug, `${b.month}-01`, end, b.updated_at)
-        .first<{ total: number }>();
-      spent_cents = row?.total ?? 0;
+      spentTargets.push({
+        slug: uAcc.slug,
+        stmt: c.env.DB.prepare(
+          `SELECT COALESCE(SUM(amount_cents), 0) AS total
+           FROM expenses
+           WHERE user_id = ?
+             AND account_id = ?
+             AND payment_method != 'credit'
+             AND spent_on >= ?
+             AND spent_on < ?
+             AND created_at >= ?`,
+        ).bind(uid, uAcc.slug, `${b.month}-01`, end, b.updated_at),
+      });
     }
-    const initial_cents = b?.initial_cents ?? 0;
-    accounts.push({
+  }
+
+  const spentBySlug = new Map<string, number>();
+  if (spentTargets.length > 0) {
+    const spentResults = await c.env.DB.batch(spentTargets.map((t) => t.stmt));
+    spentTargets.forEach((t, idx) => {
+      const row = spentResults[idx]?.results?.[0] as { total?: number } | undefined;
+      spentBySlug.set(t.slug, Number(row?.total ?? 0));
+    });
+  }
+
+  const accounts = userAccountsList.map((uAcc) => {
+    const initial_cents = balancesMap[uAcc.slug]?.initial_cents ?? 0;
+    const spent_cents = spentBySlug.get(uAcc.slug) ?? 0;
+    return {
       id: uAcc.id,
       account_id: uAcc.slug,
       name: uAcc.name,
@@ -190,8 +211,8 @@ dashboardRoutes.get('/dashboard', async (c) => {
       initial_cents,
       spent_cents,
       current_cents: initial_cents - spent_cents,
-    });
-  }
+    };
+  });
 
   const totalIncomeCents = Number(inc.results[0]?.total ?? 0);
   const fixedCats = categories.filter((c) => c.is_fixed === 1);

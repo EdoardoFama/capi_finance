@@ -84,6 +84,13 @@ export const monthLabel = (month: string) => {
   return `${MONTHS[m - 1]} ${y}`;
 };
 
+/** "2026-12" -> "DEZ/26" */
+export function formatMonthHeader(ym: string): string {
+  if (!ym || !ym.includes('-')) return ym;
+  const [y, m] = ym.split('-').map(Number);
+  return `${MONTHS[(m || 1) - 1].slice(0, 3).toUpperCase()}/${String(y).slice(2)}`;
+}
+
 const WEEKDAYS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 
 export function dayLabel(iso: string) {

@@ -4,19 +4,8 @@ import type {
   InvestmentWithdrawal,
   UserAccount,
 } from '../../api';
-import { dayLabel, formatBRL, monthLabel } from '../../format';
+import { dayLabel, formatBRL, formatMonthHeader, monthLabel } from '../../format';
 import { Card, CustomSelect, IconArrowDownLeft } from '../ui';
-
-const MONTH_NAMES = [
-  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
-];
-
-function formatMonthHeader(ym: string) {
-  if (!ym || !ym.includes('-')) return ym;
-  const [y, m] = ym.split('-').map(Number);
-  return `${MONTH_NAMES[(m || 1) - 1].slice(0, 3).toUpperCase()}/${String(y).slice(2)}`;
-}
 
 type WithdrawalsTabProps = {
   accounts: InvestmentAccount[];
