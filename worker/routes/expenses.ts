@@ -6,6 +6,7 @@ import {
   isDate,
   monthRange,
   resolveRefMonth,
+  splitInstallmentAmounts,
 } from '../domain/finance';
 import {
   EXPENSE_SELECT,
@@ -130,12 +131,11 @@ expensesRoutes.post('/expenses', async (c) => {
 
   // Parcelado em N vezes (parcelas futuras alinhadas no dia 21 do mês anterior ao fechamento)
   const groupId = randomToken();
-  const baseInstallment = Math.floor(amount / installments);
-  const remainder = amount % installments; // centavos sobressalentes adicionados na primeira parcela
+  const installmentAmounts = splitInstallmentAmounts(amount, installments);
 
   const statements: D1PreparedStatement[] = [];
   for (let i = 1; i <= installments; i++) {
-    const installmentAmount = i === 1 ? baseInstallment + remainder : baseInstallment;
+    const installmentAmount = installmentAmounts[i - 1];
     const { spent_on: installmentDate, reference_month: instRefMonth } = computeInstallmentEntry(
       spentOn,
       i,
@@ -230,14 +230,186 @@ expensesRoutes.put('/expenses/:id', async (c) => {
     ? data.payment_method
     : null;
 
-  const current = await c.env.DB.prepare('SELECT installment_group_id, spent_on FROM expenses WHERE id = ? AND user_id = ?')
+  const current = await c.env.DB.prepare(
+    `SELECT id, category_id, amount_cents, title, description, spent_on,
+            COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
+            account_id, payment_method, installment_current, installment_total,
+            installment_group_id, tags
+     FROM expenses WHERE id = ? AND user_id = ?`,
+  )
     .bind(id, uid)
-    .first<{ installment_group_id: string | null; spent_on: string }>();
+    .first<{
+      id: number;
+      category_id: number;
+      amount_cents: number;
+      title: string;
+      description: string;
+      spent_on: string;
+      reference_month: string;
+      account_id: string;
+      payment_method: string;
+      installment_current: number | null;
+      installment_total: number | null;
+      installment_group_id: string | null;
+      tags: string | null;
+    }>();
   if (!current) bad('Lançamento não encontrado', 404);
 
   const refMonth = data.reference_month !== undefined
     ? resolveRefMonth(data.reference_month, spentOn ?? current.spent_on)
     : null;
+
+  const effectiveMethod = rawMethod ?? current.payment_method;
+  const currentTotal = Math.max(1, Number(current.installment_total || 1));
+  const rawInstallments =
+    typeof data.installments === 'number' && Number.isInteger(data.installments) && data.installments >= 1
+      ? Math.min(data.installments, 48)
+      : undefined;
+  const targetInstallments =
+    rawInstallments !== undefined
+      ? (effectiveMethod === 'credit' ? rawInstallments : 1)
+      : currentTotal;
+
+  if (rawInstallments !== undefined && targetInstallments !== currentTotal) {
+    const effectiveCategory = categoryId ?? current.category_id;
+    const effectiveTitle = title ?? current.title;
+    const effectiveDescription = description ?? current.description ?? '';
+    const effectiveAccount = rawAccount ?? current.account_id;
+    const effectiveTags = tags ?? current.tags ?? '';
+    const effectiveSpentOn = spentOn ?? current.spent_on;
+    const effectiveRefMonth = refMonth ?? current.reference_month;
+
+    let anchorId = current.id;
+    let baseSpentOn = effectiveSpentOn;
+    let baseRefMonth = effectiveRefMonth;
+    let totalCents = amount ?? current.amount_cents;
+    let groupRows: {
+      id: number;
+      amount_cents: number;
+      spent_on: string;
+      reference_month: string;
+      installment_current: number | null;
+    }[] = [];
+
+    if (currentTotal > 1 && current.installment_group_id) {
+      const { results } = await c.env.DB.prepare(
+        `SELECT id, amount_cents, spent_on,
+                COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
+                installment_current
+         FROM expenses
+         WHERE installment_group_id = ? AND user_id = ?
+         ORDER BY installment_current ASC, id ASC`,
+      )
+        .bind(current.installment_group_id, uid)
+        .all<{
+          id: number;
+          amount_cents: number;
+          spent_on: string;
+          reference_month: string;
+          installment_current: number | null;
+        }>();
+      groupRows = results || [];
+      if (groupRows.length > 0) {
+        const firstRow = groupRows[0];
+        anchorId = firstRow.id;
+        if (Number(current.installment_current || 1) !== 1) {
+          baseSpentOn = firstRow.spent_on;
+          baseRefMonth = firstRow.reference_month;
+        }
+        const groupSum = groupRows.reduce((acc, r) => acc + Number(r.amount_cents || 0), 0);
+        if (amount === undefined || amount === current.amount_cents) {
+          totalCents = groupSum;
+        }
+      }
+    }
+
+    const stmts: D1PreparedStatement[] = [];
+    for (const r of groupRows) {
+      if (r.id !== anchorId) {
+        stmts.push(
+          c.env.DB.prepare('DELETE FROM expenses WHERE id = ? AND user_id = ?').bind(r.id, uid),
+        );
+      }
+    }
+
+    if (targetInstallments === 1) {
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE expenses
+           SET category_id = ?, amount_cents = ?, title = ?, description = ?,
+               spent_on = ?, reference_month = ?, account_id = ?, payment_method = ?,
+               installment_current = 1, installment_total = 1, installment_group_id = NULL, tags = ?
+           WHERE id = ? AND user_id = ?`,
+        ).bind(
+          effectiveCategory,
+          totalCents,
+          effectiveTitle,
+          effectiveDescription,
+          baseSpentOn,
+          baseRefMonth,
+          effectiveAccount,
+          effectiveMethod,
+          effectiveTags,
+          anchorId,
+          uid,
+        ),
+      );
+    } else {
+      const groupId = current.installment_group_id || randomToken();
+      const installmentAmounts = splitInstallmentAmounts(totalCents, targetInstallments);
+      const firstEntry = computeInstallmentEntry(baseSpentOn, 1, baseRefMonth);
+
+      stmts.push(
+        c.env.DB.prepare(
+          `UPDATE expenses
+           SET category_id = ?, amount_cents = ?, title = ?, description = ?,
+               spent_on = ?, reference_month = ?, account_id = ?, payment_method = 'credit',
+               installment_current = 1, installment_total = ?, installment_group_id = ?, tags = ?
+           WHERE id = ? AND user_id = ?`,
+        ).bind(
+          effectiveCategory,
+          installmentAmounts[0],
+          effectiveTitle,
+          effectiveDescription,
+          firstEntry.spent_on,
+          firstEntry.reference_month,
+          effectiveAccount,
+          targetInstallments,
+          groupId,
+          effectiveTags,
+          anchorId,
+          uid,
+        ),
+      );
+
+      for (let i = 2; i <= targetInstallments; i++) {
+        const entry = computeInstallmentEntry(baseSpentOn, i, baseRefMonth);
+        stmts.push(
+          c.env.DB.prepare(
+            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, tags)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?)`,
+          ).bind(
+            uid,
+            effectiveCategory,
+            installmentAmounts[i - 1],
+            effectiveTitle,
+            effectiveDescription,
+            entry.spent_on,
+            entry.reference_month,
+            effectiveAccount,
+            i,
+            targetInstallments,
+            groupId,
+            effectiveTags,
+          ),
+        );
+      }
+    }
+
+    await c.env.DB.batch(stmts);
+    const row = await c.env.DB.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.user_id = ?`).bind(anchorId, uid).first();
+    return c.json(row);
+  }
 
   if (allInstallments && current.installment_group_id) {
     await c.env.DB.prepare(

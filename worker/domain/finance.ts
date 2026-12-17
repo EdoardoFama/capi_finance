@@ -47,6 +47,17 @@ export function resolveRefMonth(raw: unknown, fallbackIsoDate: string): string {
 }
 
 /**
+ * Divide um valor total em centavos em N parcelas, colocando eventual resto de centavos na 1ª parcela.
+ */
+export function splitInstallmentAmounts(totalCents: number, installments: number): number[] {
+  const count = Math.max(1, Math.floor(installments));
+  if (count === 1) return [totalCents];
+  const base = Math.floor(totalCents / count);
+  const remainder = totalCents % count;
+  return Array.from({ length: count }, (_, idx) => (idx === 0 ? base + remainder : base));
+}
+
+/**
  * Gera a data real (spent_on) e o mês de referência (reference_month) de cada parcela.
  * - Parcela 1: mantém a data real da compra e o mês de referência escolhido pelo usuário.
  * - Parcelas 2..N: alinhadas no dia 21 do mês anterior à fatura (fechamento/virada),

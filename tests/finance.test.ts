@@ -10,6 +10,7 @@ import {
   isDate,
   monthRange,
   resolveRefMonth,
+  splitInstallmentAmounts,
 } from '../worker/domain/finance';
 import { parseSearchAmountCents } from '../worker/routes/search';
 
@@ -101,6 +102,30 @@ describe('computeInstallmentEntry (alinhamento de parcelas no dia 21)', () => {
       spent_on: '2027-01-21',
       reference_month: '2027-02',
     });
+  });
+
+  it('compra de R$ 218,72 em 16/12/2026 parcelada em 2x cai exatamente nas faturas de Dez/2026 e Jan/2027', () => {
+    const amounts = splitInstallmentAmounts(21_872, 2);
+    expect(amounts).toEqual([10_936, 10_936]);
+
+    const p1 = computeInstallmentEntry('2026-12-16', 1, '2026-12');
+    const p2 = computeInstallmentEntry('2026-12-16', 2, '2026-12');
+    expect(p1).toEqual({ spent_on: '2026-12-16', reference_month: '2026-12' });
+    expect(p2).toEqual({ spent_on: '2026-12-21', reference_month: '2027-01' });
+
+    const [decStart, decEnd] = invoiceBinds('2026-12');
+    const [janStart, janEnd] = invoiceBinds('2027-01');
+    expect(p1.spent_on >= decStart && p1.spent_on < decEnd).toBe(true);
+    expect(p2.spent_on >= decStart && p2.spent_on < decEnd).toBe(false);
+    expect(p2.spent_on >= janStart && p2.spent_on < janEnd).toBe(true);
+  });
+});
+
+describe('splitInstallmentAmounts', () => {
+  it('divide centavos igualmente e coloca o resto na 1ª parcela', () => {
+    expect(splitInstallmentAmounts(21_872, 2)).toEqual([10_936, 10_936]);
+    expect(splitInstallmentAmounts(10_000, 3)).toEqual([3_334, 3_333, 3_333]);
+    expect(splitInstallmentAmounts(10_000, 1)).toEqual([10_000]);
   });
 });
 

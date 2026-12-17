@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { api, type Category, type Expense, type AccountId, type PaymentMethod, ACCOUNT_DEFINITIONS } from '../api';
-import { formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
+import { formatBRL, formatCurrencyInput, monthLabel, parseBRL, shiftMonth } from '../format';
 import { useToast } from '../context';
 import { AutocompleteInput, CustomSelect, Modal, openNativePicker } from './ui';
 import { useExpenseSuggestions } from '../suggestions';
@@ -43,6 +43,8 @@ function EditExpenseForm({
   );
   const [accountId, setAccountId] = useState<AccountId>(expense.account_id || 'nubank');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(expense.payment_method || 'debit');
+  const initialInstallments = Math.max(1, Number(expense.installment_total || 1));
+  const [installments, setInstallments] = useState<number>(initialInstallments);
   const [description, setDescription] = useState(expense.description || '');
   const [allInstallments, setAllInstallments] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -53,12 +55,25 @@ function EditExpenseForm({
     forget: forgetSuggestion,
   } = useExpenseSuggestions();
 
+  const isReparceling =
+    paymentMethod === 'credit'
+      ? installments !== initialInstallments
+      : initialInstallments > 1;
+
   function handleAccountChange(acc: AccountId) {
     setAccountId(acc);
     if (acc !== 'nubank') {
       setPaymentMethod('voucher');
+      setInstallments(1);
     } else if (paymentMethod === 'voucher') {
       setPaymentMethod('credit');
+    }
+  }
+
+  function handlePaymentMethodChange(method: PaymentMethod) {
+    setPaymentMethod(method);
+    if (method !== 'credit') {
+      setInstallments(1);
     }
   }
 
@@ -72,6 +87,7 @@ function EditExpenseForm({
 
     setSaving(true);
     try {
+      const targetInstallments = paymentMethod === 'credit' ? installments : 1;
       await api(`/expenses/${expense.id}?all_installments=${allInstallments}`, {
         method: 'PUT',
         body: {
@@ -82,12 +98,17 @@ function EditExpenseForm({
           reference_month: referenceMonth,
           account_id: accountId,
           payment_method: paymentMethod,
+          installments: targetInstallments,
           description: description.trim(),
         },
       });
 
       rememberExpense({ title: title.trim(), description: description.trim() });
-      toast('Lançamento atualizado com sucesso!');
+      toast(
+        isReparceling && targetInstallments > 1
+          ? `Parcelamento atualizado para ${targetInstallments}x nas faturas!`
+          : 'Lançamento atualizado com sucesso!',
+      );
       onSaved();
       onClose();
     } catch (err) {
@@ -260,7 +281,7 @@ function EditExpenseForm({
                 <>
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('credit')}
+                    onClick={() => handlePaymentMethodChange('credit')}
                     className={`rounded-xl border p-2 text-center text-xs font-semibold transition ${
                       paymentMethod === 'credit'
                         ? 'border-purple-500/50 bg-purple-500/20 text-purple-300 ring-1 ring-purple-500'
@@ -271,7 +292,7 @@ function EditExpenseForm({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('debit')}
+                    onClick={() => handlePaymentMethodChange('debit')}
                     className={`rounded-xl border p-2 text-center text-xs font-semibold transition ${
                       paymentMethod === 'debit'
                         ? 'border-purple-500/50 bg-purple-500/20 text-purple-300 ring-1 ring-purple-500'
@@ -282,7 +303,7 @@ function EditExpenseForm({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('pix')}
+                    onClick={() => handlePaymentMethodChange('pix')}
                     className={`rounded-xl border p-2 text-center text-xs font-semibold transition ${
                       paymentMethod === 'pix'
                         ? 'border-purple-500/50 bg-purple-500/20 text-purple-300 ring-1 ring-purple-500'
@@ -304,6 +325,87 @@ function EditExpenseForm({
             </div>
           </div>
 
+          {/* Parcelamento (apenas no Crédito) */}
+          {paymentMethod === 'credit' && (() => {
+            const parsedCents = parseBRL(amount) || 0;
+            const day = spentOn ? Number(spentOn.slice(8, 10)) : 1;
+            const spentYM = spentOn ? spentOn.slice(0, 7) : referenceMonth;
+            const firstInvoiceYM = day >= 21 ? shiftMonth(spentYM, 1) : spentYM;
+            const lastInvoiceYM = shiftMonth(firstInvoiceYM, installments - 1);
+            const perInstallmentCents =
+              initialInstallments === 1 && installments > 1
+                ? Math.floor(parsedCents / installments)
+                : parsedCents;
+            const quickOptions = [1, 2, 3, 4, 6, 10, 12];
+            const selectOptions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 18, 24];
+            if (!selectOptions.includes(installments)) {
+              selectOptions.push(installments);
+              selectOptions.sort((a, b) => a - b);
+            }
+
+            return (
+              <div className="rounded-xl border border-purple-500/30 bg-purple-500/5 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-purple-300">
+                    Parcelamento no Cartão
+                  </label>
+                  <select
+                    value={installments}
+                    onChange={(e) => setInstallments(Number(e.target.value))}
+                    className="rounded-lg border border-purple-500/40 bg-zinc-950 px-2.5 py-1 text-xs font-semibold text-purple-200 outline-none focus:border-purple-400"
+                  >
+                    {selectOptions.map((n) => (
+                      <option key={n} value={n}>
+                        {n === 1 ? '1x (À vista)' : `${n}x sem juros`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5">
+                  {quickOptions.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setInstallments(n)}
+                      className={`rounded-lg border py-1 text-xs font-bold transition ${
+                        installments === n
+                          ? 'border-purple-400 bg-purple-500/30 text-purple-100'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {n}x
+                    </button>
+                  ))}
+                </div>
+
+                {installments > 1 && initialInstallments === 1 && parsedCents > 0 && (
+                  <p className="text-xs text-purple-200/90 leading-relaxed">
+                    Vai dividir <strong>{formatBRL(parsedCents)}</strong> em{' '}
+                    <strong>{installments}x de {formatBRL(perInstallmentCents)}</strong> • Faturas:{' '}
+                    <span className="capitalize">{monthLabel(firstInvoiceYM)}</span> até{' '}
+                    <span className="capitalize">{monthLabel(lastInvoiceYM)}</span>.
+                  </p>
+                )}
+
+                {initialInstallments > 1 && installments !== initialInstallments && (
+                  <p className="text-xs text-amber-300/90 leading-relaxed">
+                    {installments === 1
+                      ? `As ${initialInstallments} parcelas serão unificadas em 1 lançamento à vista na fatura de `
+                      : `O valor total das ${initialInstallments} parcelas será redistribuído em ${installments}x nas faturas de `}
+                    <span className="capitalize font-semibold">{monthLabel(firstInvoiceYM)}</span>
+                    {installments > 1 && (
+                      <>
+                        {' '}até <span className="capitalize font-semibold">{monthLabel(lastInvoiceYM)}</span>
+                      </>
+                    )}
+                    .
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Observação */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-zinc-400 mb-1">
@@ -321,7 +423,7 @@ function EditExpenseForm({
           </div>
 
           {/* Opção para parcelas em lote */}
-          {expense.installment_total > 1 && (
+          {expense.installment_total > 1 && !isReparceling && (
             <div className="rounded-xl border border-purple-500/30 bg-purple-500/10 p-3">
               <label className="flex items-center gap-2 cursor-pointer text-xs text-purple-200">
                 <input
