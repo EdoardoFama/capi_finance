@@ -4,6 +4,7 @@ import {
   api,
   createSavingsGoal,
   getCategoryIcon,
+  getPendingReviewExpenses,
   getReminders,
   playSuccessSound,
   toggleCategoryCheck,
@@ -11,6 +12,7 @@ import {
   updateSavingsGoal,
   type Dashboard,
   type AccountBalance,
+  type PendingReviewExpense,
   type Reminder,
   ACCOUNT_DEFINITIONS,
 } from '../api';
@@ -39,6 +41,7 @@ import {
 } from '../components/ui';
 
 import AccountCard from '../components/home/AccountCard';
+import PendingReviewCard from '../components/home/PendingReviewCard';
 import TopExpensesAndHeatmap from '../components/home/TopExpensesAndHeatmap';
 import UserAccountModals from '../components/home/UserAccountModals';
 
@@ -49,6 +52,7 @@ export default function Home() {
   const confirm = useConfirm();
   const [data, setData] = useState<Dashboard | null>(null);
   const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [pendingReview, setPendingReview] = useState<PendingReviewExpense[]>([]);
   const [error, setError] = useState('');
   const [fixedFilter, setFixedFilter] = useState<'all' | 'available' | 'done'>('all');
 
@@ -74,6 +78,10 @@ export default function Home() {
 
     getReminders(month)
       .then((r) => alive && setReminders(r))
+      .catch(() => {});
+
+    getPendingReviewExpenses()
+      .then((items) => alive && setPendingReview(items))
       .catch(() => {});
 
     return () => {
@@ -377,6 +385,14 @@ export default function Home() {
         </div>
       )}
       {!data && !error && <Spinner />}
+
+      {data && pendingReview.length > 0 && (
+        <PendingReviewCard
+          items={pendingReview}
+          categories={data.categories}
+          onReviewed={loadDashboard}
+        />
+      )}
 
       {data && metrics && isSimple && (
         <div className="space-y-6">

@@ -4,9 +4,240 @@ import { randomToken, sha256 } from '../auth';
 import { checkRateLimit, getClientIp, logSecurityEvent } from '../security';
 import { cleanEstablishmentName, parseNubankNotification } from '../nubank-parser';
 import { computeInstallmentEntry, getTodayBrasilia } from '../domain/finance';
-import { bad, body, buildNewMonthBalanceInsert, idParam } from '../lib/http';
+import {
+  deriveAutoRulePattern,
+  matchWebhookRule,
+  normalizeRulePattern,
+} from '../domain/webhookRules';
+import {
+  assertCategory,
+  bad,
+  body,
+  buildNewMonthBalanceInsert,
+  ensureWebhookRulesTables,
+  idParam,
+  str,
+} from '../lib/http';
 
 export const webhooksRoutes = new Hono<AppEnv>();
+
+type StoredWebhookRule = {
+  id: number;
+  pattern: string;
+  target_title: string;
+  category_id: number | null;
+  default_description: string;
+  match_count: number;
+  is_auto: number;
+};
+
+async function resolveSmartWebhookFields(
+  db: D1Database,
+  uid: number,
+  rawMerchant: string,
+  rawBody: string,
+  defaultDescription: string,
+  categoryHint?: string,
+) {
+  await ensureWebhookRulesTables(db);
+  const [rulesRes, catsRes] = await db.batch([
+    db
+      .prepare(
+        `SELECT id, pattern, target_title, category_id, default_description, match_count, is_auto
+         FROM webhook_rules WHERE user_id = ? ORDER BY length(pattern) DESC, id DESC`,
+      )
+      .bind(uid),
+    db.prepare('SELECT id, name FROM categories WHERE user_id = ?').bind(uid),
+  ]);
+
+  const rules = rulesRes.results as StoredWebhookRule[];
+  const categories = catsRes.results as { id: number; name: string }[];
+
+  const matchedRule = matchWebhookRule(rawMerchant, rawBody, rules);
+  if (matchedRule) {
+    await db
+      .prepare("UPDATE webhook_rules SET match_count = match_count + 1, updated_at = datetime('now') WHERE id = ? AND user_id = ?")
+      .bind(matchedRule.id, uid)
+      .run();
+
+    const ruleCat = matchedRule.category_id
+      ? categories.find((cat) => cat.id === matchedRule.category_id)
+      : undefined;
+    const fallbackCat =
+      ruleCat ||
+      categories.find((cat) => cat.name.toUpperCase() === (categoryHint || 'OUTROS').toUpperCase()) ||
+      categories.find((cat) => cat.name.toUpperCase() === 'OUTROS') ||
+      categories[0];
+
+    return {
+      title: matchedRule.target_title || rawMerchant,
+      description: matchedRule.default_description ? matchedRule.default_description : defaultDescription,
+      categoryId: fallbackCat?.id ?? 1,
+      categoryName: fallbackCat?.name ?? 'Outros',
+      matchedRuleId: matchedRule.id,
+      learnedFromHistory: false,
+    };
+  }
+
+  // Fallback: auto-categorização inteligente baseada no histórico do usuário (título ou raw_merchant)
+  const learned = await db
+    .prepare(
+      `SELECT category_id, title FROM expenses
+       WHERE user_id = ?
+         AND (lower(title) = lower(?) OR (raw_merchant != '' AND lower(raw_merchant) = lower(?)))
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .bind(uid, rawMerchant, rawMerchant)
+    .first<{ category_id: number; title: string }>();
+
+  let matchedCat = learned
+    ? categories.find((cat) => cat.id === learned.category_id)
+    : undefined;
+
+  if (!matchedCat) {
+    const targetCategoryHint = (categoryHint || 'OUTROS').toUpperCase();
+    matchedCat =
+      categories.find((cat) => cat.name.toUpperCase() === targetCategoryHint) ||
+      categories.find((cat) => cat.name.toUpperCase() === 'OUTROS') ||
+      categories[0];
+  }
+
+  return {
+    title: learned?.title || rawMerchant,
+    description: defaultDescription,
+    categoryId: matchedCat?.id ?? 1,
+    categoryName: matchedCat?.name ?? 'Outros',
+    matchedRuleId: null,
+    learnedFromHistory: Boolean(learned),
+  };
+}
+
+// ============================================================================
+// REGRAS INTELIGENTES DE WEBHOOK (AUTO-NOME + AUTO-CATEGORIA)
+// ============================================================================
+
+webhooksRoutes.get('/webhook-rules', async (c) => {
+  const uid = c.get('userId');
+  await ensureWebhookRulesTables(c.env.DB);
+  const { results } = await c.env.DB.prepare(
+    `SELECT r.id, r.pattern, r.target_title, r.category_id, c.name AS category_name,
+            r.default_description, r.match_count, r.is_auto, r.created_at, r.updated_at
+     FROM webhook_rules r
+     LEFT JOIN categories c ON c.id = r.category_id AND c.user_id = r.user_id
+     WHERE r.user_id = ?
+     ORDER BY r.match_count DESC, r.updated_at DESC, r.id DESC`,
+  )
+    .bind(uid)
+    .all();
+  return c.json(results);
+});
+
+webhooksRoutes.post('/webhook-rules', async (c) => {
+  const uid = c.get('userId');
+  await ensureWebhookRulesTables(c.env.DB);
+  const data = await body(c);
+
+  const rawPattern = str(data.pattern, 'padrão (contém)', { max: 80 })!;
+  const pattern = normalizeRulePattern(rawPattern);
+  if (pattern.length < 2) bad('O padrão da regra deve ter pelo menos 2 caracteres');
+
+  const targetTitle = str(data.target_title, 'nome final', { max: 120 })!;
+  const defaultDescription =
+    str(data.default_description ?? '', 'observação padrão', { required: false, max: 200 }) ?? '';
+
+  let categoryId: number | null = null;
+  if (data.category_id !== undefined && data.category_id !== null && data.category_id !== '') {
+    categoryId = idParam(String(data.category_id));
+    await assertCategory(c, categoryId, uid);
+  }
+
+  const isAuto = data.is_auto === true || data.is_auto === 1 ? 1 : 0;
+
+  const row = await c.env.DB.prepare(
+    `INSERT INTO webhook_rules (user_id, pattern, target_title, category_id, default_description, is_auto, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+     ON CONFLICT(user_id, pattern) DO UPDATE SET
+       target_title = excluded.target_title,
+       category_id = excluded.category_id,
+       default_description = excluded.default_description,
+       updated_at = datetime('now')
+     RETURNING id`,
+  )
+    .bind(uid, pattern, targetTitle, categoryId, defaultDescription, isAuto)
+    .first<{ id: number }>();
+
+  const created = await c.env.DB.prepare(
+    `SELECT r.id, r.pattern, r.target_title, r.category_id, c.name AS category_name,
+            r.default_description, r.match_count, r.is_auto, r.created_at, r.updated_at
+     FROM webhook_rules r
+     LEFT JOIN categories c ON c.id = r.category_id AND c.user_id = r.user_id
+     WHERE r.id = ? AND r.user_id = ?`,
+  )
+    .bind(row!.id, uid)
+    .first();
+
+  return c.json(created, 201);
+});
+
+webhooksRoutes.put('/webhook-rules/:id', async (c) => {
+  const uid = c.get('userId');
+  const id = idParam(c.req.param('id'));
+  await ensureWebhookRulesTables(c.env.DB);
+  const data = await body(c);
+
+  const existing = await c.env.DB.prepare('SELECT id FROM webhook_rules WHERE id = ? AND user_id = ?')
+    .bind(id, uid)
+    .first();
+  if (!existing) bad('Regra não encontrada', 404);
+
+  const rawPattern = str(data.pattern, 'padrão', { max: 80 })!;
+  const pattern = normalizeRulePattern(rawPattern);
+  if (pattern.length < 2) bad('O padrão da regra deve ter pelo menos 2 caracteres');
+
+  const targetTitle = str(data.target_title, 'nome final', { max: 120 })!;
+  const defaultDescription =
+    str(data.default_description ?? '', 'observação padrão', { required: false, max: 200 }) ?? '';
+
+  let categoryId: number | null = null;
+  if (data.category_id !== undefined && data.category_id !== null && data.category_id !== '') {
+    categoryId = idParam(String(data.category_id));
+    await assertCategory(c, categoryId, uid);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE webhook_rules
+     SET pattern = ?, target_title = ?, category_id = ?, default_description = ?, is_auto = 0, updated_at = datetime('now')
+     WHERE id = ? AND user_id = ?`,
+  )
+    .bind(pattern, targetTitle, categoryId, defaultDescription, id, uid)
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT r.id, r.pattern, r.target_title, r.category_id, c.name AS category_name,
+            r.default_description, r.match_count, r.is_auto, r.created_at, r.updated_at
+     FROM webhook_rules r
+     LEFT JOIN categories c ON c.id = r.category_id AND c.user_id = r.user_id
+     WHERE r.id = ? AND r.user_id = ?`,
+  )
+    .bind(id, uid)
+    .first();
+
+  return c.json(updated);
+});
+
+webhooksRoutes.delete('/webhook-rules/:id', async (c) => {
+  const uid = c.get('userId');
+  const id = idParam(c.req.param('id'));
+  await ensureWebhookRulesTables(c.env.DB);
+  const res = await c.env.DB.prepare('DELETE FROM webhook_rules WHERE id = ? AND user_id = ?')
+    .bind(id, uid)
+    .run();
+  if (res.meta.changes === 0) bad('Regra não encontrada', 404);
+  return c.json({ ok: true });
+});
+
+// Helper exportado para derivar padrão sugerido caso necessário
+export { deriveAutoRulePattern };
 
 // ============================================================================
 // INTEGRAÇÃO NUBANK / MACRODROID (WEBHOOK AUTOMÁTICO)
@@ -79,37 +310,33 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
   }
 
   const today = getTodayBrasilia();
-
-  const learned = await c.env.DB.prepare(
-    'SELECT category_id FROM expenses WHERE user_id = ? AND lower(title) = lower(?) ORDER BY id DESC LIMIT 1',
-  )
-    .bind(uid, parsed.title)
-    .first<{ category_id: number }>();
-
-  const categories = await c.env.DB.prepare('SELECT id, name FROM categories WHERE user_id = ?')
-    .bind(uid)
-    .all<{ id: number; name: string }>();
-
-  let matchedCat = learned
-    ? categories.results.find((cat) => cat.id === learned.category_id)
-    : undefined;
-  if (!matchedCat) {
-    const targetCategoryHint = (parsed.category_hint || 'OUTROS').toUpperCase();
-    matchedCat =
-      categories.results.find((cat) => cat.name.toUpperCase() === targetCategoryHint) ||
-      categories.results.find((cat) => cat.name.toUpperCase() === 'OUTROS') ||
-      categories.results[0];
-  }
-  const categoryId = matchedCat?.id ?? 1;
+  const rawMerchant = parsed.title || 'Compra Nubank';
+  const resolved = await resolveSmartWebhookFields(
+    c.env.DB,
+    uid,
+    rawMerchant,
+    log.body,
+    parsed.description,
+    parsed.category_hint,
+  );
 
   const { id: expId } = (await c.env.DB.prepare(
-    `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', 1, 1) RETURNING id`,
+    `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, needs_review, raw_merchant)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', 1, 1, 1, ?) RETURNING id`,
   )
-    .bind(uid, categoryId, parsed.amount_cents, parsed.title, parsed.description, today, parsed.payment_method)
+    .bind(
+      uid,
+      resolved.categoryId,
+      parsed.amount_cents,
+      resolved.title,
+      resolved.description,
+      today,
+      parsed.payment_method,
+      rawMerchant.slice(0, 120),
+    )
     .first<{ id: number }>())!;
 
-  const summary = `Reprocessado: ${parsed.title} — R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')} (${matchedCat?.name || 'Outros'})`;
+  const summary = `Reprocessado: ${resolved.title} — R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')} (${resolved.categoryName})`;
   await c.env.DB.prepare(
     `UPDATE webhook_logs SET status = 'processed', result_summary = ?, expense_id = ? WHERE id = ?`,
   )
@@ -300,44 +527,36 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
       });
     }
 
-    const learned = await c.env.DB.prepare(
-      'SELECT category_id FROM expenses WHERE user_id = ? AND lower(title) = lower(?) ORDER BY id DESC LIMIT 1',
-    )
-      .bind(user.id, parsed.title)
-      .first<{ category_id: number }>();
+    const rawMerchant = parsed.title || 'Compra Nubank';
+    const resolved = await resolveSmartWebhookFields(
+      c.env.DB,
+      user.id,
+      rawMerchant,
+      text,
+      parsed.description,
+      parsed.category_hint,
+    );
 
-    const categories = await c.env.DB.prepare('SELECT id, name FROM categories WHERE user_id = ?')
-      .bind(user.id)
-      .all<{ id: number; name: string }>();
-
-    let matchedCat = learned
-      ? categories.results.find((cat) => cat.id === learned.category_id)
-      : undefined;
-
-    if (!matchedCat) {
-      const targetCategoryHint = (parsed.category_hint || 'OUTROS').toUpperCase();
-      matchedCat = categories.results.find((cat) => cat.name.toUpperCase() === targetCategoryHint);
-      if (!matchedCat) {
-        matchedCat = categories.results.find((cat) => cat.name.toUpperCase() === 'OUTROS') || categories.results[0];
-      }
-    }
-    const categoryId = matchedCat?.id ?? 1;
+    const categoryId = resolved.categoryId;
+    const finalTitle = resolved.title;
+    const finalDescription = resolved.description;
     const formattedAmount = `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
-    const notificationMsg = `Compra de ${formattedAmount} em ${parsed.title} lançada em ${matchedCat?.name || 'Outros'}!`;
+    const notificationMsg = `Compra de ${formattedAmount} em ${finalTitle} lançada em ${resolved.categoryName}!`;
 
     if (parsed.installments <= 1) {
       const { id } = (await c.env.DB.prepare(
-        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', 1, 1) RETURNING id`,
+        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, needs_review, raw_merchant)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', 1, 1, 1, ?) RETURNING id`,
       )
         .bind(
           user.id,
           categoryId,
           parsed.amount_cents,
-          parsed.title,
-          parsed.description,
+          finalTitle,
+          finalDescription,
           today,
           parsed.payment_method,
+          rawMerchant.slice(0, 120),
         )
         .first<{ id: number }>())!;
 
@@ -348,7 +567,7 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
         .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, notificationMsg, id)
         .run();
 
-      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE', `Despesa automática: ${parsed.title} (${formattedAmount})`, user.id);
+      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE', `Despesa automática: ${finalTitle} (${formattedAmount})`, user.id);
 
       return c.json(
         {
@@ -357,13 +576,16 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           notification_message: notificationMsg,
           data: {
             id,
-            title: parsed.title,
+            title: finalTitle,
+            raw_merchant: rawMerchant,
             amount_cents: parsed.amount_cents,
             amount_formatted: formattedAmount,
-            category: matchedCat?.name,
-            learned_from_history: Boolean(learned),
+            category: resolved.categoryName,
+            matched_rule_id: resolved.matchedRuleId,
+            learned_from_history: resolved.learnedFromHistory,
             payment_method: parsed.payment_method,
             spent_on: today,
+            needs_review: true,
           },
         },
         201,
@@ -383,19 +605,21 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
         );
         statements.push(
           c.env.DB.prepare(
-            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', 'nubank', ?, ?, ?)`,
+            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', 'nubank', ?, ?, ?, ?, ?)`,
           ).bind(
             user.id,
             categoryId,
             instAmount,
-            parsed.title,
-            parsed.description,
+            finalTitle,
+            finalDescription,
             instDate,
             instRefMonth,
             i,
             parsed.installments,
             groupId,
+            i === 1 ? 1 : 0,
+            rawMerchant.slice(0, 120),
           ),
         );
       }
@@ -408,7 +632,7 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
         .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, `${notificationMsg} (${parsed.installments}x)`)
         .run();
 
-      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE_PARCELADO', `Despesa parcelada (${parsed.installments}x): ${parsed.title}`, user.id);
+      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE_PARCELADO', `Despesa parcelada (${parsed.installments}x): ${finalTitle}`, user.id);
 
       return c.json(
         {
@@ -416,11 +640,11 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           action: 'expense_installment_created',
           notification_message: `${notificationMsg} (${parsed.installments}x)`,
           data: {
-            title: parsed.title,
+            title: finalTitle,
             installments: parsed.installments,
             total_amount_formatted: formattedAmount,
             first_installment_formatted: `R$ ${((baseInstallment + remainder) / 100).toFixed(2).replace('.', ',')}`,
-            category: matchedCat?.name,
+            category: resolved.categoryName,
             spent_on: today,
           },
         },

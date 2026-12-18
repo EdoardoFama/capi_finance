@@ -9,6 +9,10 @@ import {
   splitInstallmentAmounts,
 } from '../domain/finance';
 import {
+  deriveAutoRulePattern,
+  normalizeRulePattern,
+} from '../domain/webhookRules';
+import {
   EXPENSE_SELECT,
   assertCategory,
   bad,
@@ -17,6 +21,7 @@ import {
   buildNewMonthBalanceInsert,
   cents,
   ensureInvestmentTables,
+  ensureWebhookRulesTables,
   idParam,
   resolveUserAccountSlug,
   str,
@@ -29,6 +34,7 @@ export const expensesRoutes = new Hono<AppEnv>();
 expensesRoutes.get('/expenses', async (c) => {
   const monthParam = c.req.query('month');
   monthRange(monthParam); // valida YYYY-MM
+  await ensureWebhookRulesTables(c.env.DB);
   const { results } = await c.env.DB.prepare(
     `${EXPENSE_SELECT} WHERE e.user_id = ? AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) = ?
      ORDER BY e.spent_on DESC, e.id DESC`,
@@ -36,6 +42,192 @@ expensesRoutes.get('/expenses', async (c) => {
     .bind(c.get('userId'), monthParam!)
     .all();
   return c.json(results);
+});
+
+// Fila de "Compras para Revisar" (lançamentos vindos do webhook aguardando confirmação/parcelamento)
+expensesRoutes.get('/expenses/pending-review', async (c) => {
+  const uid = c.get('userId');
+  await ensureWebhookRulesTables(c.env.DB);
+  const { results } = await c.env.DB.prepare(
+    `${EXPENSE_SELECT} WHERE e.user_id = ? AND COALESCE(e.needs_review, 0) = 1
+     ORDER BY e.spent_on DESC, e.id DESC
+     LIMIT 50`,
+  )
+    .bind(uid)
+    .all();
+  return c.json(results);
+});
+
+expensesRoutes.post('/expenses/review-all', async (c) => {
+  const uid = c.get('userId');
+  await ensureWebhookRulesTables(c.env.DB);
+  const res = await c.env.DB.prepare(
+    'UPDATE expenses SET needs_review = 0 WHERE user_id = ? AND COALESCE(needs_review, 0) = 1',
+  )
+    .bind(uid)
+    .run();
+  return c.json({ ok: true, reviewed: res.meta.changes ?? 0 });
+});
+
+expensesRoutes.post('/expenses/:id/review', async (c) => {
+  const uid = c.get('userId');
+  const id = idParam(c.req.param('id'));
+  await ensureWebhookRulesTables(c.env.DB);
+  const data = await body(c).catch(() => ({} as Record<string, unknown>));
+
+  const existing = await c.env.DB.prepare(
+    `SELECT id, category_id, amount_cents, title, description, spent_on,
+            COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
+            payment_method, COALESCE(account_id, 'nubank') AS account_id,
+            COALESCE(installment_total, 1) AS installment_total,
+            COALESCE(raw_merchant, '') AS raw_merchant
+     FROM expenses WHERE id = ? AND user_id = ?`,
+  )
+    .bind(id, uid)
+    .first<{
+      id: number;
+      category_id: number;
+      amount_cents: number;
+      title: string;
+      description: string;
+      spent_on: string;
+      reference_month: string;
+      payment_method: string;
+      account_id: string;
+      installment_total: number;
+      raw_merchant: string;
+    }>();
+
+  if (!existing) bad('Lançamento não encontrado', 404);
+
+  const newTitle =
+    data.title !== undefined ? str(data.title, 'título', { max: 120 })! : existing.title;
+  const newDesc =
+    data.description !== undefined
+      ? (str(data.description, 'observação', { required: false, max: 300 }) ?? '')
+      : existing.description;
+  const newCategoryId =
+    data.category_id !== undefined
+      ? idParam(String(data.category_id))
+      : existing.category_id;
+  if (newCategoryId !== existing.category_id) {
+    await assertCategory(c, newCategoryId, uid);
+  }
+  const newRefMonth =
+    data.reference_month !== undefined
+      ? resolveRefMonth(data.reference_month, existing.spent_on)
+      : existing.reference_month;
+
+  const requestedInstallments =
+    typeof data.installments === 'number' && Number.isInteger(data.installments)
+      ? Math.max(1, Math.min(48, data.installments))
+      : 1;
+
+  const stmts: D1PreparedStatement[] = [];
+
+  // Se o usuário transformou uma compra à vista no crédito em parcelada (2x..48x)
+  if (
+    requestedInstallments > 1 &&
+    existing.installment_total <= 1 &&
+    existing.payment_method === 'credit'
+  ) {
+    const groupId = randomToken();
+    const base = Math.floor(existing.amount_cents / requestedInstallments);
+    const rem = existing.amount_cents % requestedInstallments;
+    const firstAmount = base + rem;
+
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE expenses
+         SET category_id = ?, title = ?, description = ?, reference_month = ?,
+             amount_cents = ?, installment_current = 1, installment_total = ?,
+             installment_group_id = ?, needs_review = 0
+         WHERE id = ? AND user_id = ?`,
+      ).bind(
+        newCategoryId,
+        newTitle,
+        newDesc,
+        newRefMonth,
+        firstAmount,
+        requestedInstallments,
+        groupId,
+        id,
+        uid,
+      ),
+    );
+
+    for (let i = 2; i <= requestedInstallments; i++) {
+      const { spent_on: instDate, reference_month: instRefMonth } = computeInstallmentEntry(
+        existing.spent_on,
+        i,
+        newRefMonth,
+      );
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, 0, ?)`,
+        ).bind(
+          uid,
+          newCategoryId,
+          base,
+          newTitle,
+          newDesc,
+          instDate,
+          instRefMonth,
+          existing.account_id,
+          i,
+          requestedInstallments,
+          groupId,
+          existing.raw_merchant,
+        ),
+      );
+    }
+  } else {
+    stmts.push(
+      c.env.DB.prepare(
+        `UPDATE expenses
+         SET category_id = ?, title = ?, description = ?, reference_month = ?, needs_review = 0
+         WHERE id = ? AND user_id = ?`,
+      ).bind(newCategoryId, newTitle, newDesc, newRefMonth, id, uid),
+    );
+  }
+
+  // Aprendizado automático de regra se solicitado
+  let learnedPattern: string | null = null;
+  if (data.learn_rule === true) {
+    const rawPatternInput =
+      typeof data.rule_pattern === 'string' && data.rule_pattern.trim()
+        ? normalizeRulePattern(data.rule_pattern)
+        : deriveAutoRulePattern(existing.raw_merchant || existing.title);
+
+    if (rawPatternInput.length >= 2) {
+      learnedPattern = rawPatternInput;
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO webhook_rules (user_id, pattern, target_title, category_id, default_description, is_auto, updated_at)
+           VALUES (?, ?, ?, ?, ?, 1, datetime('now'))
+           ON CONFLICT(user_id, pattern) DO UPDATE SET
+             target_title = excluded.target_title,
+             category_id = excluded.category_id,
+             default_description = excluded.default_description,
+             updated_at = datetime('now')`,
+        ).bind(uid, learnedPattern, newTitle, newCategoryId, newDesc),
+      );
+    }
+  }
+
+  await c.env.DB.batch(stmts);
+
+  const updated = await c.env.DB.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.user_id = ?`)
+    .bind(id, uid)
+    .first();
+
+  return c.json({
+    ok: true,
+    expense: updated,
+    installments_created: requestedInstallments > 1 ? requestedInstallments : 1,
+    learned_pattern: learnedPattern,
+  });
 });
 
 expensesRoutes.get('/expenses/suggestions', async (c) => {

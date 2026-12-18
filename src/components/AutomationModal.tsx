@@ -1,13 +1,21 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type FormEvent } from 'react';
 import {
+  api,
+  deleteWebhookRule,
+  getCategoryIcon,
+  getWebhookLogs,
+  getWebhookRules,
   getWebhookToken,
   regenerateWebhookToken,
-  getWebhookLogs,
   reprocessWebhookLog,
-  type WebhookTokenResponse,
+  saveWebhookRule,
+  type Category,
   type WebhookLog,
+  type WebhookRule,
+  type WebhookTokenResponse,
 } from '../api';
 import { useConfirm, useToast } from '../context';
+import { CustomSelect, IconTrash } from './ui';
 
 interface Props {
   isOpen: boolean;
@@ -17,12 +25,20 @@ interface Props {
 export default function AutomationModal({ isOpen, onClose }: Props) {
   const confirm = useConfirm();
   const toast = useToast();
-  const [tab, setTab] = useState<'setup' | 'logs'>('setup');
+  const [tab, setTab] = useState<'setup' | 'rules' | 'logs'>('setup');
   const [data, setData] = useState<WebhookTokenResponse | null>(null);
   const [logs, setLogs] = useState<WebhookLog[]>([]);
+  const [rules, setRules] = useState<WebhookRule[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  const [loadingRules, setLoadingRules] = useState(false);
   const [reprocessingId, setReprocessingId] = useState<number | null>(null);
+  const [rulePattern, setRulePattern] = useState('');
+  const [ruleTargetTitle, setRuleTargetTitle] = useState('');
+  const [ruleCategoryId, setRuleCategoryId] = useState('');
+  const [ruleDefaultDesc, setRuleDefaultDesc] = useState('');
+  const [savingRule, setSavingRule] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPayload, setCopiedPayload] = useState(false);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -36,6 +52,20 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
       .finally(() => setLoadingLogs(false));
   }
 
+  function loadRules() {
+    setLoadingRules(true);
+    Promise.all([
+      getWebhookRules(),
+      categories.length === 0 ? api<Category[]>('/categories').catch(() => []) : Promise.resolve(categories),
+    ])
+      .then(([r, cats]) => {
+        setRules(r);
+        if (cats.length > 0 && categories.length === 0) setCategories(cats);
+      })
+      .catch(() => {})
+      .finally(() => setLoadingRules(false));
+  }
+
   useEffect(() => {
     if (isOpen) {
       setLoading(true);
@@ -45,6 +75,7 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
         .catch((err) => console.error(err))
         .finally(() => setLoading(false));
       loadLogs();
+      loadRules();
     }
   }, [isOpen]);
 
@@ -117,6 +148,40 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
     }
   }
 
+  async function handleSaveRule(e: FormEvent) {
+    e.preventDefault();
+    if (!rulePattern.trim() || !ruleTargetTitle.trim()) return;
+    setSavingRule(true);
+    try {
+      await saveWebhookRule({
+        pattern: rulePattern.trim(),
+        target_title: ruleTargetTitle.trim(),
+        category_id: ruleCategoryId ? Number(ruleCategoryId) : null,
+        default_description: ruleDefaultDesc.trim(),
+      });
+      toast('Regra automática salva! ✨');
+      setRulePattern('');
+      setRuleTargetTitle('');
+      setRuleCategoryId('');
+      setRuleDefaultDesc('');
+      loadRules();
+    } catch (err) {
+      toast((err as Error).message || 'Erro ao salvar regra', 'error');
+    } finally {
+      setSavingRule(false);
+    }
+  }
+
+  async function handleDeleteRule(rule: WebhookRule) {
+    try {
+      await deleteWebhookRule(rule.id);
+      toast(`Regra "${rule.pattern}" removida.`);
+      loadRules();
+    } catch (err) {
+      toast((err as Error).message || 'Erro ao remover regra', 'error');
+    }
+  }
+
   async function handleReprocess(logId: number) {
     setReprocessingId(logId);
     try {
@@ -160,15 +225,28 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
         </div>
 
         {/* Abas */}
-        <div className="mt-4 flex rounded-xl border border-white/10 bg-zinc-900/70 p-1 text-xs">
+        <div className="mt-4 grid grid-cols-3 gap-1 rounded-xl border border-white/10 bg-zinc-900/70 p-1 text-[11px] sm:text-xs">
           <button
             type="button"
             onClick={() => setTab('setup')}
-            className={`flex-1 rounded-lg py-1.5 font-bold transition ${
+            className={`rounded-lg py-1.5 font-bold transition ${
               tab === 'setup' ? 'bg-purple-600 text-white shadow' : 'text-zinc-400 hover:text-white'
             }`}
           >
-            ⚙️ Configuração & Regras
+            ⚙️ Setup
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('rules');
+              loadRules();
+            }}
+            className={`rounded-lg py-1.5 font-bold transition flex items-center justify-center gap-1 ${
+              tab === 'rules' ? 'bg-purple-600 text-white shadow' : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            <span>✨ Regras</span>
+            <span className="rounded-full bg-black/40 px-1.5 py-0.2 text-[10px]">{rules.length}</span>
           </button>
           <button
             type="button"
@@ -176,16 +254,155 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
               setTab('logs');
               loadLogs();
             }}
-            className={`flex-1 rounded-lg py-1.5 font-bold transition flex items-center justify-center gap-1.5 ${
+            className={`rounded-lg py-1.5 font-bold transition flex items-center justify-center gap-1 ${
               tab === 'logs' ? 'bg-purple-600 text-white shadow' : 'text-zinc-400 hover:text-white'
             }`}
           >
-            <span>📋 Logs de Recebimento</span>
+            <span>📋 Logs</span>
             <span className="rounded-full bg-black/40 px-1.5 py-0.2 text-[10px]">{logs.length}</span>
           </button>
         </div>
 
-        {tab === 'setup' ? (
+        {tab === 'rules' ? (
+          <div className="mt-5 space-y-4">
+            <form
+              onSubmit={handleSaveRule}
+              className="rounded-2xl border border-purple-500/25 bg-zinc-900/60 p-4 space-y-3"
+            >
+              <div>
+                <h3 className="text-xs font-extrabold text-white">Nova Regra Automática</h3>
+                <p className="text-[11px] text-zinc-400">
+                  Quando a notificação contiver o texto abaixo, o Capi já renomeia e categoriza sozinho.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-zinc-400 block mb-1">
+                    Se contiver (Nubank)
+                  </label>
+                  <input
+                    value={rulePattern}
+                    onChange={(e) => setRulePattern(e.target.value)}
+                    placeholder="Ex: PAGUE MENOS"
+                    className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs font-bold text-white uppercase outline-none focus:border-purple-400"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-zinc-400 block mb-1">
+                    Renomear para
+                  </label>
+                  <input
+                    value={ruleTargetTitle}
+                    onChange={(e) => setRuleTargetTitle(e.target.value)}
+                    placeholder="Ex: Pague Menos"
+                    className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs font-bold text-white outline-none focus:border-purple-400"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-zinc-400 block mb-1">
+                    Categoria Automática
+                  </label>
+                  <CustomSelect
+                    value={ruleCategoryId}
+                    onChange={setRuleCategoryId}
+                    options={[
+                      { value: '', label: 'Detectar automaticamente' },
+                      ...categories.map((c) => ({
+                        value: String(c.id),
+                        label: `${getCategoryIcon(c.name, c.icon)} ${c.name}`,
+                      })),
+                    ]}
+                    searchPlaceholder="Buscar categoria..."
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-zinc-400 block mb-1">
+                    Observação Padrão (Opcional)
+                  </label>
+                  <input
+                    value={ruleDefaultDesc}
+                    onChange={(e) => setRuleDefaultDesc(e.target.value)}
+                    placeholder="Ex: Farmácia"
+                    className="w-full rounded-xl border border-white/10 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 outline-none focus:border-purple-400"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingRule}
+                className="w-full rounded-xl bg-emerald-400 py-2 text-xs font-extrabold text-black hover:bg-emerald-300 transition disabled:opacity-50"
+              >
+                {savingRule ? 'Salvando…' : '+ Salvar Regra'}
+              </button>
+            </form>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[11px] font-bold text-zinc-400">
+                  Regras Ativas ({rules.length})
+                </span>
+                <span className="text-[10px] text-zinc-500">
+                  Também criadas ao revisar compras na Home
+                </span>
+              </div>
+
+              {loadingRules ? (
+                <p className="py-6 text-center text-xs text-zinc-500">Carregando regras...</p>
+              ) : rules.length === 0 ? (
+                <div className="rounded-xl border border-white/[0.06] bg-zinc-900/40 p-6 text-center text-xs text-zinc-500">
+                  Nenhuma regra cadastrada ainda. Crie uma acima (ex: <strong>PAGUE MENOS → Pague Menos</strong>) ou revise uma compra na Home!
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {rules.map((r) => (
+                    <div
+                      key={r.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-zinc-900/50 px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                          <span className="rounded-md bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                            {r.pattern}
+                          </span>
+                          <span className="text-zinc-500">→</span>
+                          <span className="font-extrabold text-white">{r.target_title}</span>
+                          {r.category_name && (
+                            <span className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                              {r.category_name}
+                            </span>
+                          )}
+                          {r.is_auto === 1 && (
+                            <span className="rounded-md bg-purple-500/15 px-1.5 py-0.5 text-[9px] font-bold text-purple-300">
+                              Auto
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-zinc-500 mt-0.5">
+                          {r.default_description ? `Obs: ${r.default_description} • ` : ''}
+                          Aplicada {r.match_count}x
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRule(r)}
+                        className="rounded-lg p-1.5 text-zinc-500 hover:bg-red-500/20 hover:text-red-400 transition shrink-0"
+                        title="Excluir regra"
+                      >
+                        <IconTrash className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : tab === 'setup' ? (
           <div className="mt-5 space-y-5">
             {/* Webhook URL Box */}
             <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-4 space-y-3">

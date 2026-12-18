@@ -66,7 +66,9 @@ export const EXPENSE_SELECT = `SELECT e.id, e.category_id, c.name AS category_na
   e.title, e.description, e.spent_on, COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) AS reference_month,
   e.payment_method, COALESCE(e.account_id, 'nubank') AS account_id,
   e.installment_current, e.installment_total,
-  e.installment_group_id, COALESCE(e.tags, '') AS tags, e.created_at FROM expenses e JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id`;
+  e.installment_group_id, COALESCE(e.tags, '') AS tags,
+  COALESCE(e.needs_review, 0) AS needs_review, COALESCE(e.raw_merchant, '') AS raw_merchant,
+  e.created_at FROM expenses e JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id`;
 
 export const REMINDER_SELECT = `SELECT r.id, r.user_id, r.title, r.date, r.time, r.amount_cents,
   r.category_id, c.name AS category_name, r.is_completed, r.notify, r.recurrence, r.created_at
@@ -162,6 +164,49 @@ export async function ensureMonthlyBudgetTables(db: D1Database) {
     // Continua se já existem
   }
   monthlyBudgetTablesEnsured = true;
+}
+
+let webhookRulesTablesEnsured = false;
+
+// Helper para assegurar tabela de regras de webhook e colunas de revisão em expenses (1x por instância)
+export async function ensureWebhookRulesTables(db: D1Database) {
+  if (webhookRulesTablesEnsured) return;
+  try {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS webhook_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        pattern TEXT NOT NULL,
+        target_title TEXT NOT NULL,
+        category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+        default_description TEXT NOT NULL DEFAULT '',
+        match_count INTEGER NOT NULL DEFAULT 0,
+        is_auto INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (user_id, pattern)
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhook_rules_user ON webhook_rules(user_id)`),
+    ]);
+  } catch {
+    // Tabela já existe
+  }
+  try {
+    await db.prepare(`ALTER TABLE expenses ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0`).run();
+  } catch {
+    // Coluna já existe
+  }
+  try {
+    await db.prepare(`ALTER TABLE expenses ADD COLUMN raw_merchant TEXT NOT NULL DEFAULT ''`).run();
+  } catch {
+    // Coluna já existe
+  }
+  try {
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_review ON expenses(user_id, needs_review)`).run();
+  } catch {
+    // Índice já existe
+  }
+  webhookRulesTablesEnsured = true;
 }
 
 export async function assertCategory(c: { env: Env }, categoryId: number, userId: number) {

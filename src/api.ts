@@ -653,5 +653,61 @@ export type GlobalSearchResult = {
 export const globalSearch = (q: string) =>
   api<GlobalSearchResult>(`/search?q=${encodeURIComponent(q)}`);
 
+export type WebhookRule = {
+  id: number;
+  pattern: string;
+  target_title: string;
+  category_id: number | null;
+  category_name: string | null;
+  default_description: string;
+  match_count: number;
+  is_auto: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PendingReviewExpense = Expense & {
+  needs_review?: number;
+  raw_merchant?: string;
+};
+
+export const getWebhookRules = () => api<WebhookRule[]>('/webhook-rules');
+
+export const saveWebhookRule = (data: {
+  pattern: string;
+  target_title: string;
+  category_id?: number | null;
+  default_description?: string;
+}) => api<WebhookRule>('/webhook-rules', { method: 'POST', body: data });
+
+export const deleteWebhookRule = (id: number) =>
+  api<{ ok: boolean }>(`/webhook-rules/${id}`, { method: 'DELETE' });
+
+export const getPendingReviewExpenses = () =>
+  api<PendingReviewExpense[]>('/expenses/pending-review');
+
+export const reviewExpense = (
+  id: number,
+  data: {
+    title?: string;
+    description?: string;
+    category_id?: number;
+    installments?: number;
+    reference_month?: string;
+    learn_rule?: boolean;
+    rule_pattern?: string;
+  },
+) =>
+  api<{
+    ok: boolean;
+    expense: PendingReviewExpense;
+    installments_created: number;
+    learned_pattern: string | null;
+  }>(`/expenses/${id}/review`, { method: 'POST', body: data });
+
+export const reviewAllExpenses = () =>
+  api<{ ok: boolean; reviewed: number }>('/expenses/review-all', { method: 'POST' });
+
+
 
 
