@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { api, type User } from '../api';
 import { useAuth, useToast } from '../context';
 import { Input } from '../components/ui';
+import InstallPwaModal, { usePwaInstall } from '../components/InstallPwaModal';
 
 type Mode = 'login' | 'signup_data' | 'signup_otp' | 'forgot_email' | 'forgot_otp';
 
@@ -61,6 +62,8 @@ function PasswordField({
 export default function Login() {
   const { setUser } = useAuth();
   const toast = useToast();
+  const pwa = usePwaInstall();
+  const [showInstallModal, setShowInstallModal] = useState(false);
 
   const [mode, setMode] = useState<Mode>('login');
 
@@ -522,7 +525,38 @@ export default function Login() {
             </div>
           </form>
         )}
+
+        {!pwa.isStandalone && (
+          <div className="mt-5 border-t border-white/[0.07] pt-4">
+            <button
+              type="button"
+              onClick={() => setShowInstallModal(true)}
+              className="w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/20 active:scale-[0.99]"
+            >
+              <span>📱</span>
+              <span>
+                {pwa.isIos
+                  ? 'Instalar no iPhone / iPad'
+                  : pwa.isMobile
+                  ? 'Instalar Capi Finance no Celular'
+                  : 'Instalar Capi Finance'}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
+
+      <InstallPwaModal
+        isOpen={showInstallModal}
+        onClose={() => setShowInstallModal(false)}
+        deferredPrompt={pwa.deferredPrompt}
+        isIos={pwa.isIos}
+        isIpad={pwa.isIpad}
+        isAndroid={pwa.isAndroid}
+        iosBrowser={pwa.iosBrowser}
+        iosVersion={pwa.iosVersion}
+        supportsThirdPartyIosInstall={pwa.supportsThirdPartyIosInstall}
+      />
     </div>
   );
 }

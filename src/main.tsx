@@ -3,7 +3,10 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import App from './App';
 import { AuthProvider, ConfirmProvider, MonthProvider, PrivacyProvider, ToastProvider, ViewModeProvider } from './context';
+import { initPwaInstallListeners } from './pwa';
 import './index.css';
+
+initPwaInstallListeners();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

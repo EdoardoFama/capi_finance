@@ -49,7 +49,17 @@ export default function Layout() {
   const [showAutomationModal, setShowAutomationModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
-  const { deferredPrompt, isStandalone, isIos } = usePwaInstall();
+  const {
+    deferredPrompt,
+    isStandalone,
+    isIos,
+    isIpad,
+    isAndroid,
+    isMobile,
+    iosBrowser,
+    iosVersion,
+    supportsThirdPartyIosInstall,
+  } = usePwaInstall();
   const initial = (user?.username?.[0] ?? 'U').toUpperCase();
 
   // Item 81 & 80: Bloqueio por PIN ('1201') e Biometria
@@ -102,6 +112,13 @@ export default function Layout() {
     }
   });
   const [dismissFailedLoginBanner, setDismissFailedLoginBanner] = useState(false);
+  const [dismissInstallBanner, setDismissInstallBanner] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('capi:pwa_banner_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('capi:sidebar_collapsed') === '1';
@@ -936,10 +953,56 @@ export default function Layout() {
         </div>
       )}
 
+      {/* Banner discreto e dispensável de Instalação PWA (Mobile ou quando há prompt nativo) */}
+      {!isStandalone && !dismissInstallBanner && (isMobile || Boolean(deferredPrompt)) && (
+        <div className="mx-auto mt-3 w-full max-w-5xl lg:max-w-[1520px] px-3 sm:px-4 lg:px-7 xl:px-9">
+          <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-950/35 px-3.5 py-2.5 text-xs text-emerald-100 shadow-lg">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-base">
+                📱
+              </span>
+              <div className="min-w-0">
+                <p className="font-bold text-white truncate">Instalar Capi Finance no celular</p>
+                <p className="text-[11px] text-emerald-200/80 truncate">
+                  {isIos && iosBrowser === 'chrome'
+                    ? 'Veja como adicionar à tela inicial pelo Chrome no iOS'
+                    : isIos
+                    ? 'Adicione à Tela de Início para abrir como app'
+                    : 'Acesse em tela cheia com 1 toque'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowInstallModal(true)}
+                className="rounded-xl bg-emerald-400 px-3 py-1.5 text-[11px] font-extrabold text-black transition hover:bg-emerald-300 active:scale-95"
+              >
+                {deferredPrompt && !isIos ? 'Instalar' : 'Como instalar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissInstallBanner(true);
+                  try {
+                    localStorage.setItem('capi:pwa_banner_dismissed', '1');
+                  } catch {}
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-emerald-200/70 transition hover:bg-white/10 hover:text-white"
+                aria-label="Dispensar aviso de instalação"
+                title="Dispensar"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal de Personalização, Temas, OLED, Sons e PIN (Itens 77, 81, 95, 96, 99) */}
       {showSettingsModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-3xl border border-white/10 bg-zinc-950 p-6 shadow-2xl space-y-5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl border border-white/10 bg-zinc-950 p-6 shadow-2xl space-y-5">
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <h3 className="text-base font-extrabold text-white flex items-center gap-2">
                 <span>⚙️</span> Ajustes & Ferramentas
@@ -1004,7 +1067,7 @@ export default function Layout() {
                 )}
               </div>
 
-              {!isStandalone && (deferredPrompt || isIos) && (
+              {!isStandalone && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1014,7 +1077,9 @@ export default function Layout() {
                   className="w-full flex items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/20 transition active:scale-95"
                 >
                   <span>📱</span>
-                  <span>Instalar Capi Finance no Celular</span>
+                  <span>
+                    {isIos ? 'Instalar Capi Finance no iPhone / iPad' : 'Instalar Capi Finance no Aparelho'}
+                  </span>
                 </button>
               )}
             </div>
@@ -1151,6 +1216,11 @@ export default function Layout() {
         onClose={() => setShowInstallModal(false)}
         deferredPrompt={deferredPrompt}
         isIos={isIos}
+        isIpad={isIpad}
+        isAndroid={isAndroid}
+        iosBrowser={iosBrowser}
+        iosVersion={iosVersion}
+        supportsThirdPartyIosInstall={supportsThirdPartyIosInstall}
       />
 
       {/* Modal de Automação Nubank */}
