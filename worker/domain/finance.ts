@@ -107,6 +107,37 @@ export function invoiceBinds(month: string | undefined, closingDay = 21): [strin
 }
 
 /**
+ * Calcula a janela [início, fim) do ciclo da fatura de um cartão para o mês de vencimento M.
+ * - Se closingDay <= dueDay (ex.: fecha 21, vence 27; ou fecha 6, vence 10): ciclo de (M-1) até M.
+ * - Se closingDay > dueDay (ex.: fecha 27, vence 03 do mês seguinte): ciclo de (M-2) até (M-1).
+ */
+export function cardInvoicePeriod(
+  month: string | undefined,
+  closingDay = 21,
+  dueDay = 27,
+): [string, string] {
+  if (!month || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    badDomain('Mês inválido (use YYYY-MM)');
+  }
+  const endMonth = closingDay > dueDay ? addMonthsYM(month, -1) : month;
+  const startMonth = addMonthsYM(endMonth, -1);
+  return [clampDayInMonth(startMonth, closingDay), clampDayInMonth(endMonth, closingDay)];
+}
+
+/** Condição SQL que respeita invoice_month explícito (ex.: importação PDF) ou janela do ciclo do cartão. */
+export const CARD_INVOICE_COND = `((invoice_month IS NOT NULL AND invoice_month = ?) OR (invoice_month IS NULL AND spent_on >= ? AND spent_on < ?))`;
+export const CARD_INVOICE_COND_E = `((e.invoice_month IS NOT NULL AND e.invoice_month = ?) OR (e.invoice_month IS NULL AND e.spent_on >= ? AND e.spent_on < ?))`;
+
+export function cardInvoiceBinds(
+  month: string | undefined,
+  closingDay = 21,
+  dueDay = 27,
+): [string, string, string] {
+  const [start, end] = cardInvoicePeriod(month, closingDay, dueDay);
+  return [month!, start, end];
+}
+
+/**
  * Consolida o saldo-base ao carregar uma conta de um mês anterior para um novo mês,
  * subtraindo os gastos anteriores que ainda eram abatidos dinamicamente.
  */

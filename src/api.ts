@@ -437,6 +437,46 @@ export const updateCreditCard = (
 export const deleteCreditCard = (id: number) =>
   api<{ ok: boolean; fallback_card_id: number }>(`/credit-cards/${id}`, { method: 'DELETE' });
 
+export type ImportInvoiceItemPayload = {
+  spent_on: string;
+  title: string;
+  raw_title?: string;
+  amount_cents: number;
+  installment_current?: number;
+  installment_total?: number;
+  category_id?: number | null;
+  category_hint?: string;
+  description?: string;
+};
+
+export type ImportInvoicePayload = {
+  card_id?: number;
+  create_card?: {
+    name: string;
+    color: string;
+    account_id?: string;
+    account_name?: string;
+    closing_day: number;
+    due_day: number;
+    limit_cents?: number;
+  };
+  invoice_month: string;
+  skip_duplicates?: boolean;
+  items: ImportInvoiceItemPayload[];
+};
+
+export type ImportInvoiceResponse = {
+  ok: boolean;
+  card: CreditCardItem;
+  invoice_month: string;
+  imported_count: number;
+  skipped_count: number;
+  total_cents: number;
+};
+
+export const importCreditCardInvoice = (payload: ImportInvoicePayload) =>
+  api<ImportInvoiceResponse>('/credit-card/import-invoice', { method: 'POST', body: payload });
+
 export const getWebhookToken = () => api<WebhookTokenResponse>('/user/webhook-token');
 export const regenerateWebhookToken = () => api<WebhookTokenResponse>('/user/webhook-token/regenerate', { method: 'POST' });
 export const getWebhookLogs = () => api<WebhookLog[]>('/user/webhook-logs');

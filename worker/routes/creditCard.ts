@@ -1,19 +1,23 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import {
-  INVOICE_COND,
+  CARD_INVOICE_COND,
+  CARD_INVOICE_COND_E,
   addMonthsYM,
-  clampDayInMonth,
+  cardInvoiceBinds,
+  cardInvoicePeriod,
   getTodayBrasilia,
-  invoiceBinds,
+  isDate,
   monthRange,
 } from '../domain/finance';
+import { matchWebhookRule } from '../domain/webhookRules';
 import {
   EXPENSE_SELECT,
   bad,
   body,
   cents,
   ensureUserCreditCards,
+  ensureWebhookRulesTables,
   idParam,
   resolveUserAccountSlug,
   resolveUserCreditCard,
@@ -98,9 +102,9 @@ async function buildCardsWithMonthSummary(
         .prepare(
           `SELECT COALESCE(SUM(amount_cents), 0) AS total_cents, COUNT(*) AS count
            FROM expenses
-           WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${INVOICE_COND}`,
+           WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
         )
-        .bind(uid, card.id, ...invoiceBinds(month, card.closing_day)),
+        .bind(uid, card.id, ...cardInvoiceBinds(month, card.closing_day, card.due_day)),
     );
   }
   stmts.push(
@@ -275,10 +279,10 @@ creditCardRoutes.get('/credit-card/invoice', async (c) => {
     buildCardsWithMonthSummary(c.env.DB, uid, cards, month),
     c.env.DB.prepare(
       `${EXPENSE_SELECT}
-       WHERE e.user_id = ? AND e.payment_method = 'credit' AND e.credit_card_id = ? AND ${INVOICE_COND}
+       WHERE e.user_id = ? AND e.payment_method = 'credit' AND e.credit_card_id = ? AND ${CARD_INVOICE_COND_E}
        ORDER BY e.spent_on DESC, e.created_at DESC, e.id DESC`,
     )
-      .bind(uid, selectedCard.id, ...invoiceBinds(month, selectedCard.closing_day))
+      .bind(uid, selectedCard.id, ...cardInvoiceBinds(month, selectedCard.closing_day, selectedCard.due_day))
       .all(),
     c.env.DB.prepare(
       `SELECT is_paid, paid_at, paid_amount_cents
@@ -347,7 +351,8 @@ creditCardRoutes.get('/credit-card/invoice', async (c) => {
   }
 
   const nextMonthStr = addMonthsYM(month, 1);
-  const closingDateInMonth = clampDayInMonth(month, selectedCard.closing_day);
+  const [, cycleEndDate] = cardInvoicePeriod(month, selectedCard.closing_day, selectedCard.due_day);
+  const [, nextCycleEndDate] = cardInvoicePeriod(nextMonthStr, selectedCard.closing_day, selectedCard.due_day);
 
   // Histórico (6 meses) + projeção do próximo mês + gastos pós-fechamento em 1 único DB.batch()
   const batchStmts: D1PreparedStatement[] = [
@@ -355,19 +360,20 @@ creditCardRoutes.get('/credit-card/invoice', async (c) => {
       c.env.DB.prepare(
         `SELECT COALESCE(SUM(amount_cents), 0) AS total_cents
          FROM expenses
-         WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${INVOICE_COND}`,
-      ).bind(uid, selectedCard.id, ...invoiceBinds(m, selectedCard.closing_day)),
+         WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
+      ).bind(uid, selectedCard.id, ...cardInvoiceBinds(m, selectedCard.closing_day, selectedCard.due_day)),
     ),
     c.env.DB.prepare(
       `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
-       WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${INVOICE_COND}`,
-    ).bind(uid, selectedCard.id, ...invoiceBinds(nextMonthStr, selectedCard.closing_day)),
+       WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
+    ).bind(uid, selectedCard.id, ...cardInvoiceBinds(nextMonthStr, selectedCard.closing_day, selectedCard.due_day)),
     c.env.DB.prepare(
       `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
        WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ?
+         AND invoice_month IS NULL
          AND COALESCE(installment_total, 1) <= 1
          AND spent_on >= ? AND spent_on < ?`,
-    ).bind(uid, selectedCard.id, closingDateInMonth, `${nextMonthStr}-01`),
+    ).bind(uid, selectedCard.id, cycleEndDate, nextCycleEndDate),
   ];
 
   const batchResults = await c.env.DB.batch(batchStmts);
@@ -431,9 +437,9 @@ creditCardRoutes.post('/credit-card/pay', async (c) => {
 
   const totalRow = await c.env.DB.prepare(
     `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses
-     WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${INVOICE_COND}`,
+     WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
   )
-    .bind(uid, card.id, ...invoiceBinds(month, card.closing_day))
+    .bind(uid, card.id, ...cardInvoiceBinds(month, card.closing_day, card.due_day))
     .first<{ total: number }>();
 
   const totalCents = totalRow?.total ?? 0;
@@ -595,3 +601,272 @@ creditCardRoutes.post('/credit-card/reopen', async (c) => {
 
   return c.json({ ok: true, month, card_id: card.id, restored_cents: paidAmount });
 });
+
+// ============================================================================
+// IMPORTAÇÃO INTELIGENTE DE FATURA PDF
+// ============================================================================
+
+const HINT_SYNONYMS: Record<string, RegExp> = {
+  mercado: /mercado|supermercad|feira|atacarejo|alimenta/i,
+  alimentação: /alimenta|restaurante|lanche|comida|mercado|feira/i,
+  saúde: /sa[úu]de|farm[áa]cia|academia|m[ée]dic|bem[- ]estar/i,
+  transporte: /transporte|combust|carro|posto|uber|mobilidade|ve[íi]cul/i,
+  assinaturas: /assinatura|streaming|internet|tv|lazer|servi[çc]o/i,
+  educação: /educa[çc]|curso|estudo|faculdade|livro/i,
+  doações: /doa[çc]|igreja|contribui|caridade|outros/i,
+  compras: /compra|loja|casa|vestu[áa]rio|lazer|pessoal/i,
+};
+
+function findCategoryByHint(
+  categories: { id: number; name: string }[],
+  hint?: string,
+): { id: number; name: string } | undefined {
+  if (!hint) return undefined;
+  const cleanHint = hint.trim().toLowerCase();
+  const exact = categories.find((c) => c.name.trim().toLowerCase() === cleanHint);
+  if (exact) return exact;
+  const regex = HINT_SYNONYMS[cleanHint];
+  if (regex) {
+    const bySynonym = categories.find((c) => regex.test(c.name));
+    if (bySynonym) return bySynonym;
+  }
+  return categories.find((c) => c.name.toLowerCase().includes(cleanHint));
+}
+
+function slugifyAccountName(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '') || 'conta'
+  );
+}
+
+creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
+  const uid = c.get('userId');
+  await Promise.all([ensureUserCreditCards(c.env.DB, uid), ensureWebhookRulesTables(c.env.DB)]);
+  const data = await body(c, 131_072);
+
+  const invoiceMonth = str(data.invoice_month, 'mês da fatura')!;
+  monthRange(invoiceMonth); // valida YYYY-MM
+
+  const rawItems = data.items;
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    bad('Informe pelo menos um lançamento da fatura para importar');
+  }
+  if (rawItems.length > 250) {
+    bad('Limite máximo de 250 lançamentos por importação');
+  }
+
+  const skipDuplicates = data.skip_duplicates !== false;
+
+  // 1. Resolve ou cria o cartão (e conta vinculada se solicitado)
+  let targetCard: CreditCardRow;
+  if (data.create_card && typeof data.create_card === 'object' && !Array.isArray(data.create_card)) {
+    const cc = data.create_card as Record<string, unknown>;
+    const cardName = str(cc.name, 'nome do cartão', { max: 60 })!;
+    const cardColor = validHexColor(cc.color, '#820ad1');
+    const closingDay = parseDay(cc.closing_day, 'dia de fechamento', 21);
+    const dueDay = parseDay(cc.due_day, 'dia de vencimento', 27);
+    const limitCents = cents(cc.limit_cents ?? 0, 'limite do cartão', { required: false, min: 0 }) ?? 0;
+
+    let accountSlug: string;
+    if (typeof cc.account_id === 'string' && cc.account_id.trim()) {
+      accountSlug = await resolveUserAccountSlug(c, cc.account_id, uid);
+    } else if (typeof cc.account_name === 'string' && cc.account_name.trim()) {
+      const accName = cc.account_name.trim().toUpperCase().slice(0, 60);
+      const baseSlug = slugifyAccountName(accName);
+      const existingAcc = await c.env.DB.prepare(
+        `SELECT slug FROM user_accounts WHERE user_id = ? AND (slug = ? OR UPPER(name) = ?) LIMIT 1`,
+      )
+        .bind(uid, baseSlug, accName)
+        .first<{ slug: string }>();
+
+      if (existingAcc) {
+        accountSlug = existingAcc.slug;
+      } else {
+        const createdAcc = await c.env.DB.prepare(
+          `INSERT INTO user_accounts (user_id, slug, name, color, sort_order)
+           VALUES (?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM user_accounts WHERE user_id = ?))
+           RETURNING slug`,
+        )
+          .bind(uid, baseSlug, accName, cardColor, uid)
+          .first<{ slug: string }>();
+        accountSlug = createdAcc?.slug ?? baseSlug;
+      }
+    } else {
+      accountSlug = await resolveUserAccountSlug(c, undefined, uid);
+    }
+
+    const createdCard = await c.env.DB.prepare(
+      `INSERT INTO credit_cards (user_id, name, color, account_id, closing_day, due_day, limit_cents, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM credit_cards WHERE user_id = ?))
+       RETURNING id, user_id, name, color, account_id, closing_day, due_day, limit_cents, sort_order`,
+    )
+      .bind(uid, cardName, cardColor, accountSlug, closingDay, dueDay, limitCents, uid)
+      .first<CreditCardRow>();
+
+    if (!createdCard) bad('Não foi possível criar o cartão de crédito');
+    targetCard = createdCard;
+  } else {
+    targetCard = await resolveUserCreditCard(c.env.DB, uid, data.card_id);
+  }
+
+  // 2. Carrega categorias, regras inteligentes e lançamentos já existentes nesta fatura (p/ deduplicação)
+  const [catsRes, rulesRes, existingRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id, name FROM categories WHERE user_id = ? ORDER BY sort_order, id').bind(uid),
+    c.env.DB.prepare(
+      `SELECT id, pattern, target_title, category_id, default_description
+       FROM webhook_rules WHERE user_id = ? ORDER BY length(pattern) DESC, id DESC`,
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT spent_on, amount_cents, title, COALESCE(installment_current, 1) AS installment_current, COALESCE(installment_total, 1) AS installment_total
+       FROM expenses
+       WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
+    ).bind(uid, targetCard.id, ...cardInvoiceBinds(invoiceMonth, targetCard.closing_day, targetCard.due_day)),
+  ]);
+
+  const categories = (catsRes.results ?? []) as { id: number; name: string }[];
+  if (categories.length === 0) bad('Crie pelo menos uma categoria antes de importar a fatura');
+  const categoryIds = new Set(categories.map((cat) => cat.id));
+  const fallbackCategory =
+    categories.find((cat) => cat.name.trim().toUpperCase() === 'OUTROS') ?? categories[0];
+
+  const rules = (rulesRes.results ?? []) as {
+    id: number;
+    pattern: string;
+    target_title: string;
+    category_id: number | null;
+    default_description: string;
+  }[];
+
+  // Mapa de multiplicidade de itens já existentes nesta fatura (preserva 2 cobranças idênticas dentro do mesmo PDF)
+  const existingCounts = new Map<string, number>();
+  for (const row of (existingRes.results ?? []) as {
+    spent_on: string;
+    amount_cents: number;
+    title: string;
+    installment_current: number;
+    installment_total: number;
+  }[]) {
+    const key = `${row.spent_on}|${row.amount_cents}|${row.installment_current}|${row.installment_total}|${String(row.title || '').trim().toLowerCase()}`;
+    existingCounts.set(key, (existingCounts.get(key) ?? 0) + 1);
+  }
+
+  const insertStmts: D1PreparedStatement[] = [];
+  let importedCount = 0;
+  let skippedCount = 0;
+  let importedTotalCents = 0;
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+
+    const amountCents = cents(item.amount_cents, 'valor do lançamento', { min: 1 })!;
+    const rawSpentOn = str(item.spent_on, 'data do lançamento')!;
+    if (!isDate(rawSpentOn)) bad(`Data inválida no lançamento: ${rawSpentOn}`);
+
+    const rawTitle =
+      typeof item.raw_title === 'string' && item.raw_title.trim()
+        ? item.raw_title.trim().slice(0, 120)
+        : '';
+    let title = str(item.title, 'título do lançamento', { max: 120 })!;
+    let description =
+      str(item.description ?? '', 'observação', { required: false, max: 200 }) ?? '';
+
+    const instCurrent =
+      typeof item.installment_current === 'number' && Number.isInteger(item.installment_current)
+        ? Math.max(1, Math.min(48, item.installment_current))
+        : 1;
+    const instTotal =
+      typeof item.installment_total === 'number' && Number.isInteger(item.installment_total)
+        ? Math.max(instCurrent, Math.min(48, item.installment_total))
+        : 1;
+
+    // Resolve categoria (explícita -> regra inteligente -> hint -> Outros)
+    let categoryId: number | null = null;
+    if (
+      item.category_id !== undefined &&
+      item.category_id !== null &&
+      item.category_id !== '' &&
+      categoryIds.has(Number(item.category_id))
+    ) {
+      categoryId = Number(item.category_id);
+    }
+
+    const matchedRule = matchWebhookRule(rawTitle || title, description, rules);
+    if (matchedRule) {
+      if (matchedRule.target_title) title = matchedRule.target_title;
+      if (!description && matchedRule.default_description) description = matchedRule.default_description;
+      if (!categoryId && matchedRule.category_id && categoryIds.has(matchedRule.category_id)) {
+        categoryId = matchedRule.category_id;
+      }
+    }
+
+    if (!categoryId && typeof item.category_hint === 'string') {
+      categoryId = findCategoryByHint(categories, item.category_hint)?.id ?? null;
+    }
+    if (!categoryId) {
+      categoryId = fallbackCategory.id;
+    }
+
+    const dedupKey = `${rawSpentOn}|${amountCents}|${instCurrent}|${instTotal}|${title.trim().toLowerCase()}`;
+    if (skipDuplicates) {
+      const existingQty = existingCounts.get(dedupKey) ?? 0;
+      if (existingQty > 0) {
+        existingCounts.set(dedupKey, existingQty - 1);
+        skippedCount += 1;
+        continue;
+      }
+    }
+
+    insertStmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO expenses (
+           user_id, category_id, amount_cents, title, description,
+           spent_on, reference_month, invoice_month,
+           payment_method, account_id, credit_card_id,
+           installment_current, installment_total, needs_review, raw_merchant
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, 0, ?)`,
+      ).bind(
+        uid,
+        categoryId,
+        amountCents,
+        title,
+        description,
+        rawSpentOn,
+        invoiceMonth,
+        invoiceMonth,
+        targetCard.account_id,
+        targetCard.id,
+        instCurrent,
+        instTotal,
+        (rawTitle || title).slice(0, 120),
+      ),
+    );
+    importedCount += 1;
+    importedTotalCents += amountCents;
+  }
+
+  // Executa em lotes de 50 statements para respeitar limites do D1
+  for (let i = 0; i < insertStmts.length; i += 50) {
+    await c.env.DB.batch(insertStmts.slice(i, i + 50));
+  }
+
+  return c.json(
+    {
+      ok: true,
+      card: targetCard,
+      invoice_month: invoiceMonth,
+      imported_count: importedCount,
+      skipped_count: skippedCount,
+      total_cents: importedTotalCents,
+    },
+    201,
+  );
+});
+

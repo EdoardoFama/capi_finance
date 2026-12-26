@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
 import {
-  INVOICE_COND,
+  CARD_INVOICE_COND,
+  cardInvoiceBinds,
   computeInvestmentNetCategoryCents,
   findInvestmentCategory,
-  invoiceBinds,
   monthRange,
 } from '../domain/finance';
 import {
@@ -257,8 +257,8 @@ dashboardRoutes.get('/dashboard', async (c) => {
       c.env.DB.prepare(
         `SELECT COALESCE(SUM(amount_cents), 0) AS total
          FROM expenses
-         WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${INVOICE_COND}`,
-      ).bind(uid, card.id, ...invoiceBinds(month, card.closing_day)),
+         WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
+      ).bind(uid, card.id, ...cardInvoiceBinds(month, card.closing_day, card.due_day)),
     ),
     c.env.DB.prepare(
       `SELECT credit_card_id, paid_amount_cents FROM card_invoices WHERE user_id = ? AND month = ?`,

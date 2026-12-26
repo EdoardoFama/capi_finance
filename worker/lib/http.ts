@@ -9,10 +9,10 @@ export function bad(
   throw new HTTPException(status, { message });
 }
 
-export async function body(c: { req: { text: () => Promise<string> } }) {
+export async function body(c: { req: { text: () => Promise<string> } }, maxBytes = MAX_PAYLOAD_BYTES) {
   const raw = await c.req.text().catch(() => '');
   if (!raw) bad('Corpo da requisição vazio');
-  if (raw.length > MAX_PAYLOAD_BYTES) bad('Payload excede o limite permitido (32 KB)', 413);
+  if (raw.length > maxBytes) bad(`Payload excede o limite permitido (${Math.round(maxBytes / 1024)} KB)`, 413);
   let data: unknown = null;
   try {
     data = JSON.parse(raw);
@@ -64,6 +64,7 @@ export async function guardUnique<T>(fn: () => Promise<T>) {
 
 export const EXPENSE_SELECT = `SELECT e.id, e.category_id, c.name AS category_name, e.amount_cents,
   e.title, e.description, e.spent_on, COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) AS reference_month,
+  e.invoice_month,
   e.payment_method, COALESCE(e.account_id, 'nubank') AS account_id,
   e.credit_card_id, cc.name AS credit_card_name, cc.color AS credit_card_color,
   e.installment_current, e.installment_total,
@@ -282,6 +283,16 @@ export async function ensureCreditCardTables(db: D1Database) {
   }
   try {
     await db.prepare(`CREATE INDEX IF NOT EXISTS idx_cc_payments_user_card_month ON credit_card_payments(user_id, credit_card_id, invoice_month)`).run();
+  } catch {
+    // Índice já existe
+  }
+  try {
+    await db.prepare(`ALTER TABLE expenses ADD COLUMN invoice_month TEXT`).run();
+  } catch {
+    // Coluna já existe
+  }
+  try {
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_invoice_month ON expenses(user_id, credit_card_id, invoice_month)`).run();
   } catch {
     // Índice já existe
   }

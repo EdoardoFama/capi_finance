@@ -20,6 +20,7 @@ import {
   IconPlus,
   IconSearch,
   IconTrash,
+  IconUpload,
   Modal,
   MonthPicker,
   PageTitle,
@@ -28,10 +29,11 @@ import {
 } from '../components/ui';
 import EditExpenseModal from '../components/EditExpenseModal';
 import CreditCardFormModal from '../components/CreditCardFormModal';
+import ImportInvoiceModal from '../components/ImportInvoiceModal';
 import DistributionChart from '../components/DistributionChart';
 
 export default function CreditCard() {
-  const { month } = useMonth();
+  const { month, setMonth } = useMonth();
   const { isSimple } = useViewMode();
   const toast = useToast();
   const confirm = useConfirm();
@@ -54,6 +56,7 @@ export default function CreditCard() {
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [showCardModal, setShowCardModal] = useState<boolean>(false);
   const [editingCard, setEditingCard] = useState<CreditCardItem | null>(null);
+  const [showImportModal, setShowImportModal] = useState<boolean>(false);
 
   const heroCollapse = useCollapsible('card_hero', true);
   const expensesCollapse = useCollapsible('card_expenses', true);
@@ -385,6 +388,15 @@ export default function CreditCard() {
           <div className="hidden lg:block w-72">
             <MonthPicker />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-emerald-300 transition hover:bg-emerald-500/20"
+            title="Importar fatura em PDF (Nubank, Mercado Pago, Bradesco...)"
+          >
+            <IconUpload className="h-4 w-4" />
+            <span>Importar PDF</span>
+          </button>
           <button
             type="button"
             onClick={handleOpenNewCard}
@@ -1442,6 +1454,24 @@ export default function CreditCard() {
             load(newCardId);
           } else {
             load();
+          }
+        }}
+      />
+
+      <ImportInvoiceModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        cards={cardsList}
+        accounts={accountsList}
+        categories={categories}
+        activeCardId={activeCard?.id ?? selectedCardId}
+        onImported={(importedCardId, importedMonth) => {
+          setSelectedCardId(importedCardId);
+          setSearchParams({ card: String(importedCardId) }, { replace: true });
+          if (importedMonth !== month) {
+            setMonth(importedMonth);
+          } else {
+            load(importedCardId);
           }
         }}
       />

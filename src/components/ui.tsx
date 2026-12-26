@@ -52,6 +52,9 @@ export const IconCalendar = (p: { className?: string }) => (
 export const IconDownload = (p: { className?: string }) => (
   <Svg {...p}><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></Svg>
 );
+export const IconUpload = (p: { className?: string }) => (
+  <Svg {...p}><path d="M12 15V3" /><path d="m7 8 5-5 5 5" /><path d="M5 21h14" /></Svg>
+);
 export const IconCheck = (p: { className?: string }) => (
   <Svg {...p}><polyline points="20 6 9 17 4 12" /></Svg>
 );

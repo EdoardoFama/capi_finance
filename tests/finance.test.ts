@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addMonthsToDate,
   addMonthsYM,
+  cardInvoicePeriod,
   clampDayInMonth,
   computeCarryForwardBase,
   computeInstallmentEntry,
@@ -226,6 +227,15 @@ describe('múltiplos cartões (clampDayInMonth e fechamentos customizados)', () 
     expect(p1).toEqual({ spent_on: '2026-11-15', reference_month: '2026-12' });
     expect(p2).toEqual({ spent_on: '2026-12-10', reference_month: '2027-01' });
     expect(p3).toEqual({ spent_on: '2027-01-10', reference_month: '2027-02' });
+  });
+
+  it('calcula janela da fatura corretamente quando fechamento é no mês anterior ao vencimento (closingDay > dueDay)', () => {
+    // Nubank fechando dia 27 e vencendo dia 03: fatura de 2026-12 cobre 27/10 a 26/11
+    expect(cardInvoicePeriod('2026-12', 27, 3)).toEqual(['2026-10-27', '2026-11-27']);
+    // Bradesco fechando dia 22 e vencendo dia 03: fatura de 2027-01 cobre 22/11 a 21/12
+    expect(cardInvoicePeriod('2027-01', 22, 3)).toEqual(['2026-11-22', '2026-12-22']);
+    // Mercado Pago fechando dia 06 e vencendo dia 10: fatura de 2026-12 cobre 06/11 a 05/12
+    expect(cardInvoicePeriod('2026-12', 6, 10)).toEqual(['2026-11-06', '2026-12-06']);
   });
 });
 
