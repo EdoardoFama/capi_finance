@@ -14,6 +14,7 @@ import {
   cents,
   ensureInvestmentTables,
   ensureMonthlyBudgetTables,
+  ensureUserCreditCards,
   ensureUserHasInvestmentCategory,
   idParam,
   str,
@@ -28,7 +29,11 @@ dashboardRoutes.get('/dashboard', async (c) => {
   const [start, end] = monthRange(month);
   const uid = c.get('userId');
 
-  await Promise.all([ensureMonthlyBudgetTables(c.env.DB), ensureInvestmentTables(c.env.DB)]);
+  const [, , creditCards] = await Promise.all([
+    ensureMonthlyBudgetTables(c.env.DB),
+    ensureInvestmentTables(c.env.DB),
+    ensureUserCreditCards(c.env.DB, uid),
+  ]);
 
   const [cats, inc, invSnapAgg, invWithdrawAgg] = await c.env.DB.batch<Record<string, number | string>>([
     c.env.DB.prepare(
@@ -247,20 +252,40 @@ dashboardRoutes.get('/dashboard', async (c) => {
     .first<{ total: number }>();
   const inflowsTotalCents = inflowRow?.total ?? 0;
 
-  const ccRow = await c.env.DB.prepare(
-    `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses WHERE user_id = ? AND payment_method = 'credit' AND ${INVOICE_COND}`
-  )
-    .bind(uid, ...invoiceBinds(month))
-    .first<{ total: number }>();
-  const ccTotalCents = ccRow?.total ?? 0;
+  const ccBatchStmts: D1PreparedStatement[] = [
+    ...creditCards.map((card) =>
+      c.env.DB.prepare(
+        `SELECT COALESCE(SUM(amount_cents), 0) AS total
+         FROM expenses
+         WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${INVOICE_COND}`,
+      ).bind(uid, card.id, ...invoiceBinds(month, card.closing_day)),
+    ),
+    c.env.DB.prepare(
+      `SELECT credit_card_id, paid_amount_cents FROM card_invoices WHERE user_id = ? AND month = ?`,
+    ).bind(uid, month),
+  ];
 
-  const invoiceRow = await c.env.DB.prepare(
-    `SELECT paid_amount_cents FROM credit_card_invoices WHERE user_id = ? AND month = ?`
-  )
-    .bind(uid, month)
-    .first<{ paid_amount_cents: number }>();
-  const ccPaidCents = invoiceRow?.paid_amount_cents ?? 0;
-  const invoiceRemainingCents = Math.max(0, ccTotalCents - ccPaidCents);
+  const ccBatchRes = await c.env.DB.batch(ccBatchStmts);
+  const cardInvoiceRows = (ccBatchRes[creditCards.length]?.results ?? []) as {
+    credit_card_id: number;
+    paid_amount_cents: number;
+  }[];
+  const cardInvoiceMap = new Map(cardInvoiceRows.map((r) => [r.credit_card_id, Number(r.paid_amount_cents || 0)]));
+
+  let invoiceRemainingCents = 0;
+  const enrichedCreditCards = creditCards.map((card, idx) => {
+    const row = ccBatchRes[idx]?.results?.[0] as { total?: number } | undefined;
+    const total = Number(row?.total ?? 0);
+    const paid = cardInvoiceMap.get(card.id) ?? 0;
+    const rem = Math.max(0, total - paid);
+    invoiceRemainingCents += rem;
+    return {
+      ...card,
+      month_total_cents: total,
+      month_paid_cents: paid,
+      month_remaining_cents: rem,
+    };
+  });
 
   const fixedRemainingCents = fixedCats.reduce(
     (sum, cat) => sum + (cat.is_checked ? 0 : Math.max(0, cat.budget_cents - cat.spent_cents)),
@@ -269,8 +294,12 @@ dashboardRoutes.get('/dashboard', async (c) => {
 
   const expectedRemainingIncomeCents = Math.max(0, totalIncomeCents - inflowsTotalCents);
 
-  const nubankAcc = accounts.find((a) => a.account_id === 'nubank');
-  const bankBalanceCents = nubankAcc ? nubankAcc.current_cents : 0;
+  const linkedAccountIds = new Set(creditCards.map((cItem) => cItem.account_id));
+  const linkedBankAccounts = accounts.filter((a) => linkedAccountIds.has(a.account_id));
+  const bankBalanceCents =
+    linkedBankAccounts.length > 0
+      ? linkedBankAccounts.reduce((s, a) => s + a.current_cents, 0)
+      : (accounts.find((a) => a.account_id === 'nubank')?.current_cents ?? accounts[0]?.current_cents ?? 0);
 
   const predictedSurplusCents =
     bankBalanceCents + expectedRemainingIncomeCents - invoiceRemainingCents - fixedRemainingCents;
@@ -314,6 +343,7 @@ dashboardRoutes.get('/dashboard', async (c) => {
     por_fora_remaining_cents: porForaRemainingCents,
     categories,
     accounts,
+    credit_cards: enrichedCreditCards,
     projection,
     top_expenses: topExpRows.results,
     daily_heatmap: heatmapRows.results,

@@ -384,7 +384,7 @@ export default function History() {
         const matchesCategory = selectedCategory === 'all';
         const matchesAccount =
           selectedAccount === 'all' || item.account_id === selectedAccount;
-        const label = `pagamento de fatura ${monthLabel(item.invoice_month)} ${item.is_partial ? 'parcial' : 'total'} cartao cartão nubank`;
+        const label = `pagamento de fatura ${monthLabel(item.invoice_month)} ${item.is_partial ? 'parcial' : 'total'} cartao cartão ${item.card_name || ''} ${item.account_id || ''}`;
         const matchesSearch =
           !q ||
           (valOperator && valTargetCents !== null
@@ -1200,7 +1200,7 @@ export default function History() {
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <p className="font-bold text-sm text-zinc-100 capitalize">
-                              💳 Pagamento de Fatura • {monthLabel(pay.invoice_month)}
+                              💳 Pagamento de Fatura{pay.card_name ? ` (${pay.card_name})` : ''} • {monthLabel(pay.invoice_month)}
                             </p>
                             <span
                               className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold border ${
@@ -1212,7 +1212,7 @@ export default function History() {
                               {isPartialPay ? 'Fatura • Parcial' : 'Fatura • Total'}
                             </span>
                             <span className="rounded-md px-2 py-0.5 text-[10px] font-semibold border bg-purple-500/10 text-purple-300 border-purple-500/20">
-                              {accInfo?.name ?? 'Nubank'} • Conta
+                              {accInfo?.name ?? pay.account_id.toUpperCase()} • Conta
                             </span>
                           </div>
                           <p className="text-xs text-zinc-500 mt-0.5">
@@ -1225,7 +1225,7 @@ export default function History() {
                           -{formatBRL(pay.amount_cents)}
                         </span>
                         <Link
-                          to="/cartao"
+                          to={pay.credit_card_id ? `/cartao?card=${pay.credit_card_id}` : '/cartao'}
                           className="rounded-lg px-2 py-1 text-[11px] font-bold text-purple-300 border border-purple-500/25 bg-purple-500/10 hover:bg-purple-500/20 transition shrink-0"
                           title="Ver fatura do cartão"
                         >
@@ -1238,6 +1238,32 @@ export default function History() {
                   // Saída (Expense)
                   const exp = item.data;
                   const isCheckedBatch = selectedIds.has(exp.id);
+                  const expAcc = userAccounts.find((a) => a.slug === exp.account_id);
+                  const expMethodLabel =
+                    exp.payment_method === 'credit'
+                      ? exp.installment_total > 1
+                        ? `Crédito (${exp.installment_current}/${exp.installment_total})`
+                        : 'Crédito'
+                      : exp.payment_method === 'pix'
+                      ? 'Pix'
+                      : exp.payment_method === 'voucher'
+                      ? 'Benefício'
+                      : 'Débito';
+                  const expBadgeLabel =
+                    exp.payment_method === 'credit'
+                      ? `${exp.credit_card_name || expAcc?.name || exp.account_id.toUpperCase()} • ${expMethodLabel}`
+                      : expAcc?.name
+                      ? `${expAcc.name} • ${expMethodLabel}`
+                      : exp.account_id === 'pluxe_alimentacao'
+                      ? 'Pluxe Alim.'
+                      : exp.account_id === 'pluxe_refeicao'
+                      ? 'Pluxe Ref.'
+                      : `${exp.account_id.toUpperCase()} • ${expMethodLabel}`;
+                  const expBadgeColor =
+                    exp.payment_method === 'credit'
+                      ? exp.credit_card_color || expAcc?.color || '#a855f7'
+                      : expAcc?.color || '#10b981';
+
                   return (
                     <div
                       key={item.id}
@@ -1268,31 +1294,18 @@ export default function History() {
                             {getCategoryIcon(exp.category_name)} {exp.category_name}
                           </span>
                           <span
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border ${
-                              exp.account_id === 'nubank'
-                                ? 'bg-purple-500/10 text-purple-300 border-purple-500/20'
-                                : exp.account_id === 'pluxe_alimentacao'
-                                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                                : exp.account_id === 'pluxe_refeicao'
-                                ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20'
-                                : 'bg-orange-500/10 text-orange-300 border-orange-500/20'
-                            }`}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold border"
+                            style={{
+                              backgroundColor: `${expBadgeColor}1a`,
+                              borderColor: `${expBadgeColor}44`,
+                              color: '#f4f4f5',
+                            }}
                           >
-                            {exp.account_id === 'nubank'
-                              ? `Nubank • ${
-                                  exp.payment_method === 'credit'
-                                    ? exp.installment_total > 1
-                                      ? `Crédito (${exp.installment_current}/${exp.installment_total})`
-                                      : 'Crédito'
-                                    : exp.payment_method === 'pix'
-                                    ? 'Pix'
-                                    : 'Débito'
-                                }`
-                              : exp.account_id === 'pluxe_alimentacao'
-                              ? 'Pluxe Alim.'
-                              : exp.account_id === 'pluxe_refeicao'
-                              ? 'Pluxe Ref.'
-                              : exp.account_id.toUpperCase()}
+                            <span
+                              className="h-1.5 w-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: expBadgeColor }}
+                            />
+                            {expBadgeLabel}
                           </span>
                           {exp.reference_month && exp.reference_month !== exp.spent_on.slice(0, 7) && (
                             <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 capitalize">

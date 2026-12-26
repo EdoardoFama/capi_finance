@@ -16,6 +16,7 @@ import {
   buildNewMonthBalanceInsert,
   ensureWebhookRulesTables,
   idParam,
+  resolveUserCreditCard,
   str,
 } from '../lib/http';
 
@@ -320,9 +321,14 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
     parsed.category_hint,
   );
 
+  const webhookCard =
+    parsed.payment_method === 'credit'
+      ? await resolveUserCreditCard(c.env.DB, uid, undefined, 'nubank')
+      : null;
+
   const { id: expId } = (await c.env.DB.prepare(
-    `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, needs_review, raw_merchant)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', 1, 1, 1, ?) RETURNING id`,
+    `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, credit_card_id, installment_current, installment_total, needs_review, raw_merchant)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', ?, 1, 1, 1, ?) RETURNING id`,
   )
     .bind(
       uid,
@@ -332,6 +338,7 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
       resolved.description,
       today,
       parsed.payment_method,
+      webhookCard?.id ?? null,
       rawMerchant.slice(0, 120),
     )
     .first<{ id: number }>())!;
@@ -543,10 +550,15 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
     const formattedAmount = `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
     const notificationMsg = `Compra de ${formattedAmount} em ${finalTitle} lançada em ${resolved.categoryName}!`;
 
+    const webhookCard =
+      parsed.payment_method === 'credit'
+        ? await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank')
+        : null;
+
     if (parsed.installments <= 1) {
       const { id } = (await c.env.DB.prepare(
-        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, installment_current, installment_total, needs_review, raw_merchant)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', 1, 1, 1, ?) RETURNING id`,
+        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, credit_card_id, installment_current, installment_total, needs_review, raw_merchant)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?) RETURNING id`,
       )
         .bind(
           user.id,
@@ -556,6 +568,8 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           finalDescription,
           today,
           parsed.payment_method,
+          webhookCard?.account_id ?? 'nubank',
+          webhookCard?.id ?? null,
           rawMerchant.slice(0, 120),
         )
         .first<{ id: number }>())!;
@@ -594,6 +608,7 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
       const groupId = randomToken();
       const baseInstallment = Math.floor(parsed.amount_cents / parsed.installments);
       const remainder = parsed.amount_cents % parsed.installments;
+      const instCard = webhookCard ?? (await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank'));
 
       const statements: D1PreparedStatement[] = [];
       for (let i = 1; i <= parsed.installments; i++) {
@@ -602,11 +617,12 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           today,
           i,
           today.slice(0, 7),
+          instCard.closing_day,
         );
         statements.push(
           c.env.DB.prepare(
-            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', 'nubank', ?, ?, ?, ?, ?)`,
+            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, ?, ?)`,
           ).bind(
             user.id,
             categoryId,
@@ -615,6 +631,8 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
             finalDescription,
             instDate,
             instRefMonth,
+            instCard.account_id,
+            instCard.id,
             i,
             parsed.installments,
             groupId,

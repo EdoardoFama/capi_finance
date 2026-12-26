@@ -175,6 +175,24 @@ export type AccountBalance = {
   current_cents: number;
 };
 
+export type CreditCardItem = {
+  id: number;
+  name: string;
+  color: string;
+  account_id: string;
+  account_name?: string;
+  closing_day: number;
+  due_day: number;
+  limit_cents: number;
+  sort_order: number;
+  month_total_cents?: number;
+  month_paid_cents?: number;
+  month_remaining_cents?: number;
+  month_is_paid?: boolean;
+  month_is_partial?: boolean;
+  month_count?: number;
+};
+
 export type Expense = {
   id: number;
   category_id: number;
@@ -185,6 +203,9 @@ export type Expense = {
   spent_on: string;
   reference_month?: string;
   account_id: AccountId;
+  credit_card_id?: number | null;
+  credit_card_name?: string | null;
+  credit_card_color?: string | null;
   payment_method: PaymentMethod;
   installment_current: number;
   installment_total: number;
@@ -240,6 +261,7 @@ export type Dashboard = {
   por_fora_remaining_cents: number;
   categories: DashboardCategory[];
   accounts: AccountBalance[];
+  credit_cards?: CreditCardItem[];
   projection: DashboardProjection;
   top_expenses?: Expense[];
   daily_heatmap?: { date: string; total_cents: number; count: number }[];
@@ -313,6 +335,9 @@ export type InvestmentsData = {
 
 export type CreditCardInvoice = {
   month: string;
+  card: CreditCardItem;
+  cards: CreditCardItem[];
+  accounts?: AccountBalance[];
   total_cents: number;
   count: number;
   is_paid: boolean;
@@ -320,6 +345,9 @@ export type CreditCardInvoice = {
   paid_at: string | null;
   paid_amount_cents: number;
   remaining_cents: number;
+  linked_account_id: string;
+  linked_account_name: string;
+  linked_account_balance_cents: number;
   nubank_balance_cents: number;
   expenses: Expense[];
   by_category?: { category_id: number; category_name: string; total_cents: number; count: number }[];
@@ -349,6 +377,8 @@ export type InvoicePayment = {
   id: number;
   invoice_month: string;
   account_id: AccountId;
+  credit_card_id?: number | null;
+  card_name?: string;
   amount_cents: number;
   is_partial: number;
   paid_on: string;
@@ -379,6 +409,33 @@ export type WebhookLog = {
   expense_id: number | null;
   created_at: string;
 };
+
+export const getCreditCards = (month?: string) =>
+  api<CreditCardItem[]>(month ? `/credit-cards?month=${encodeURIComponent(month)}` : '/credit-cards');
+
+export const createCreditCard = (data: {
+  name: string;
+  color: string;
+  account_id: string;
+  closing_day: number;
+  due_day: number;
+  limit_cents?: number;
+}) => api<CreditCardItem>('/credit-cards', { method: 'POST', body: data });
+
+export const updateCreditCard = (
+  id: number,
+  data: Partial<{
+    name: string;
+    color: string;
+    account_id: string;
+    closing_day: number;
+    due_day: number;
+    limit_cents: number;
+  }>,
+) => api<CreditCardItem>(`/credit-cards/${id}`, { method: 'PUT', body: data });
+
+export const deleteCreditCard = (id: number) =>
+  api<{ ok: boolean; fallback_card_id: number }>(`/credit-cards/${id}`, { method: 'DELETE' });
 
 export const getWebhookToken = () => api<WebhookTokenResponse>('/user/webhook-token');
 export const regenerateWebhookToken = () => api<WebhookTokenResponse>('/user/webhook-token/regenerate', { method: 'POST' });

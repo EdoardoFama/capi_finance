@@ -1340,7 +1340,9 @@ export default function CalendarPage() {
                           : 'Débito';
 
                       const accountLabel =
-                        e.account_id === 'nubank'
+                        e.payment_method === 'credit' && e.credit_card_name
+                          ? `${e.credit_card_name} • ${methodLabel}`
+                          : e.account_id === 'nubank'
                           ? `Nubank • ${methodLabel}`
                           : e.account_id === 'pluxe_alimentacao'
                           ? 'Pluxe Alim.'

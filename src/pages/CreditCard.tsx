@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
-import { api, getCategoryIcon, type Category, type CreditCardInvoice, type Expense } from '../api';
+import { Link, useSearchParams } from 'react-router';
+import {
+  api,
+  getCategoryIcon,
+  type Category,
+  type CreditCardInvoice,
+  type CreditCardItem,
+  type Expense,
+} from '../api';
 import { useMonth, useToast, useConfirm, useConfirmChoice, useViewMode } from '../context';
 import { centsToInput, dayLabel, formatBRL, formatCurrencyInput, monthLabel, parseBRL } from '../format';
 import {
@@ -20,6 +27,7 @@ import {
   useCollapsible,
 } from '../components/ui';
 import EditExpenseModal from '../components/EditExpenseModal';
+import CreditCardFormModal from '../components/CreditCardFormModal';
 import DistributionChart from '../components/DistributionChart';
 
 export default function CreditCard() {
@@ -28,7 +36,10 @@ export default function CreditCard() {
   const toast = useToast();
   const confirm = useConfirm();
   const confirmChoice = useConfirmChoice();
+  const [searchParams, setSearchParams] = useSearchParams();
 
+  const initialCardParam = Number(searchParams.get('card')) || null;
+  const [selectedCardId, setSelectedCardId] = useState<number | null>(initialCardParam);
   const [invoice, setInvoice] = useState<CreditCardInvoice | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -39,30 +50,60 @@ export default function CreditCard() {
   const [paying, setPaying] = useState<boolean>(false);
   const [showPayModal, setShowPayModal] = useState<boolean>(false);
   const [payInput, setPayInput] = useState<string>('');
+  const [payAccountId, setPayAccountId] = useState<string>('nubank');
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
+  const [showCardModal, setShowCardModal] = useState<boolean>(false);
+  const [editingCard, setEditingCard] = useState<CreditCardItem | null>(null);
 
   const heroCollapse = useCollapsible('card_hero', true);
   const expensesCollapse = useCollapsible('card_expenses', true);
 
-  const load = useCallback(async () => {
-    try {
-      setLoading(true);
-      const [invData, cats] = await Promise.all([
-        api<CreditCardInvoice>(`/credit-card/invoice?month=${month}`),
-        api<Category[]>('/categories'),
-      ]);
-      setInvoice(invData);
-      setCategories(cats);
-    } catch (err) {
-      toast((err as Error).message, 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [month, toast]);
+  const load = useCallback(
+    async (forcedCardId?: number | null) => {
+      const targetCardId = forcedCardId !== undefined ? forcedCardId : selectedCardId;
+      try {
+        setLoading(true);
+        const query = targetCardId
+          ? `/credit-card/invoice?month=${month}&card_id=${targetCardId}`
+          : `/credit-card/invoice?month=${month}`;
+        const [invData, cats] = await Promise.all([
+          api<CreditCardInvoice>(query),
+          api<Category[]>('/categories'),
+        ]);
+        setInvoice(invData);
+        setCategories(cats);
+        if (invData.card && invData.card.id !== selectedCardId) {
+          setSelectedCardId(invData.card.id);
+        }
+      } catch (err) {
+        toast((err as Error).message, 'error');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [month, selectedCardId, toast],
+  );
 
   useEffect(() => {
     load();
   }, [load]);
+
+  function handleSelectCard(cardId: number) {
+    if (cardId === selectedCardId) return;
+    setSelectedCardId(cardId);
+    setSelectedCategory('all');
+    setSearchParams({ card: String(cardId) }, { replace: true });
+  }
+
+  function handleOpenNewCard() {
+    setEditingCard(null);
+    setShowCardModal(true);
+  }
+
+  function handleOpenEditCard(card: CreditCardItem) {
+    setEditingCard(card);
+    setShowCardModal(true);
+  }
 
   async function remove(exp: Expense) {
     if (exp.installment_total > 1 && exp.installment_group_id) {
@@ -109,6 +150,7 @@ export default function CreditCard() {
       invoice?.remaining_cents ??
       Math.max(0, (invoice?.total_cents ?? 0) - (invoice?.paid_amount_cents ?? 0));
     setPayInput(centsToInput(rem));
+    setPayAccountId(invoice?.linked_account_id || invoice?.card?.account_id || 'nubank');
     setShowPayModal(true);
   }
 
@@ -135,7 +177,12 @@ export default function CreditCard() {
     try {
       await api('/credit-card/pay', {
         method: 'POST',
-        body: { month, amount_cents: toPay },
+        body: {
+          month,
+          card_id: invoice.card?.id,
+          account_id: payAccountId,
+          amount_cents: toPay,
+        },
       });
       toast(`Pagamento de ${formatBRL(toPay)} registrado com sucesso!`);
       setShowPayModal(false);
@@ -148,9 +195,10 @@ export default function CreditCard() {
   }
 
   async function handleReopenInvoice() {
+    const cardName = invoice?.card?.name || 'Cartão';
     const ok = await confirm({
-      title: 'Desfazer Pagamento da Fatura?',
-      message: `Deseja desfazer o pagamento da fatura de ${monthLabel(month)}?\n\nO valor pago será restaurado automaticamente no seu saldo da conta Nubank.`,
+      title: `Desfazer Pagamento — ${cardName}?`,
+      message: `Deseja desfazer o pagamento da fatura de ${monthLabel(month)} (${cardName})?\n\nO valor pago será restaurado automaticamente no saldo da conta utilizada.`,
       confirmText: 'Desfazer Pagamento',
       cancelText: 'Voltar',
       variant: 'warning',
@@ -161,9 +209,9 @@ export default function CreditCard() {
     try {
       await api('/credit-card/reopen', {
         method: 'POST',
-        body: { month },
+        body: { month, card_id: invoice?.card?.id },
       });
-      toast(`Pagamento da fatura desfeito. Saldo Nubank restaurado.`);
+      toast(`Pagamento da fatura (${cardName}) desfeito e saldo restaurado.`);
       await load();
     } catch (err) {
       toast((err as Error).message, 'error');
@@ -298,7 +346,13 @@ export default function CreditCard() {
     });
   }, [filtered, sortOrder]);
 
-  const currentNubankBalance = invoice?.nubank_balance_cents ?? 0;
+  const activeCard = invoice?.card ?? null;
+  const cardsList = invoice?.cards ?? [];
+  const accountsList = invoice?.accounts ?? [];
+  const activeCardColor = activeCard?.color || '#820ad1';
+  const linkedAccountName = invoice?.linked_account_name || 'Nubank';
+  const linkedAccountBalance =
+    invoice?.linked_account_balance_cents ?? invoice?.nubank_balance_cents ?? 0;
   const invoiceTotal = invoice?.total_cents ?? 0;
   const paidAmount = invoice?.paid_amount_cents ?? 0;
   const remainingAmount =
@@ -310,21 +364,36 @@ export default function CreditCard() {
   const isPartial = Boolean(
     invoice?.is_partial || (paidAmount > 0 && remainingAmount > 0),
   );
+  const allCardsTotalCents = cardsList.reduce((s, c) => s + Number(c.month_total_cents ?? 0), 0);
+  const allCardsRemainingCents = cardsList.reduce((s, c) => s + Number(c.month_remaining_cents ?? 0), 0);
+  const closingDay = invoice?.cycle?.closing_day ?? activeCard?.closing_day ?? 21;
+  const dueDay = invoice?.cycle?.due_day ?? activeCard?.due_day ?? 27;
+  const beforeClosingDayLabel = closingDay > 1 ? `dia ${closingDay - 1}` : 'fim do mês anterior';
+  const launchCardUrl = activeCard
+    ? `/lancar?cartao=${activeCard.id}&conta=${encodeURIComponent(activeCard.account_id)}&metodo=credit`
+    : '/lancar?conta=nubank&metodo=credit';
 
   return (
     <div className="space-y-5">
       {/* Cabeçalho */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <PageTitle
-          title="Cartão de Crédito"
-          subtitle={`Gestão da fatura e parcelamentos • ${monthLabel(month)}`}
+          title={cardsList.length > 1 ? 'Cartões de Crédito' : 'Cartão de Crédito'}
+          subtitle={`Gestão de faturas e parcelamentos • ${monthLabel(month)}`}
         />
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="hidden lg:block w-72">
             <MonthPicker />
           </div>
+          <button
+            type="button"
+            onClick={handleOpenNewCard}
+            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-zinc-900 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-zinc-100 transition hover:border-emerald-500/40 hover:bg-zinc-800"
+          >
+            <IconPlus className="h-4 w-4 text-emerald-400" /> Novo Cartão
+          </button>
           <Link
-            to="/lancar?conta=nubank"
+            to={launchCardUrl}
             className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white transition hover:brightness-110 shadow-lg shadow-purple-600/25"
           >
             <IconPlus className="h-4 w-4 stroke-[2.4]" /> Lançar no Cartão
@@ -336,20 +405,140 @@ export default function CreditCard() {
         <MonthPicker />
       </div>
 
+      {/* ================= SELETOR DE CARTÕES & FATURAS ================= */}
+      {cardsList.length > 0 && (
+        <div className="space-y-2.5">
+          {cardsList.length > 1 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+              <span className="font-bold uppercase tracking-wider text-zinc-400">
+                Seus Cartões ({cardsList.length})
+              </span>
+              <div className="flex items-center gap-3 text-zinc-400">
+                <span>
+                  Total faturas:{' '}
+                  <strong className="text-white tabular-nums">{formatBRL(allCardsTotalCents)}</strong>
+                </span>
+                <span>
+                  Restante geral:{' '}
+                  <strong className="text-amber-300 tabular-nums">
+                    {formatBRL(allCardsRemainingCents)}
+                  </strong>
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {cardsList.map((card) => {
+              const isSelected = activeCard?.id === card.id;
+              const cardTotal = Number(card.month_total_cents ?? 0);
+              const cardRem = Number(card.month_remaining_cents ?? 0);
+              const cardPaid = Boolean(card.month_is_paid);
+              const cardPartial = Boolean(card.month_is_partial);
+
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => handleSelectCard(card.id)}
+                  className={`group relative overflow-hidden rounded-2xl border p-3.5 text-left transition-all ${
+                    isSelected
+                      ? 'bg-zinc-900/95 shadow-xl ring-1'
+                      : 'border-white/[0.08] bg-zinc-950/80 hover:border-white/20 hover:bg-zinc-900/70'
+                  }`}
+                  style={
+                    isSelected
+                      ? {
+                          borderColor: `${card.color}aa`,
+                          boxShadow: `0 0 0 1px ${card.color}55`,
+                        }
+                      : undefined
+                  }
+                >
+                  <div
+                    className="pointer-events-none absolute -right-6 -top-6 h-20 w-20 rounded-full opacity-20 blur-2xl"
+                    style={{ backgroundColor: card.color }}
+                  />
+                  <div className="relative flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-3 w-3 shrink-0 rounded-full shadow-sm"
+                        style={{ backgroundColor: card.color }}
+                      />
+                      <span className="font-extrabold text-sm text-white truncate">{card.name}</span>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+                        cardPaid
+                          ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                          : cardPartial
+                          ? 'border-sky-500/35 bg-sky-500/15 text-sky-300'
+                          : cardTotal > 0
+                          ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
+                          : 'border-white/10 bg-zinc-900 text-zinc-500'
+                      }`}
+                    >
+                      {cardPaid ? 'Paga' : cardPartial ? 'Parcial' : cardTotal > 0 ? 'Aberta' : 'Zerada'}
+                    </span>
+                  </div>
+
+                  <div className="relative mt-2.5 flex items-end justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                        Fatura {monthLabel(month)}
+                      </p>
+                      <p className="text-base font-black text-white tabular-nums">
+                        {formatBRL(cardTotal)}
+                      </p>
+                    </div>
+                    <div className="text-right text-[10px] text-zinc-400">
+                      <p>Fecha dia {card.closing_day} • Vence {card.due_day}</p>
+                      {cardRem > 0 && cardRem < cardTotal && (
+                        <p className="font-bold text-amber-300 tabular-nums">
+                          Resta {formatBRL(cardRem)}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={handleOpenNewCard}
+              className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-white/15 bg-zinc-950/40 p-3.5 text-zinc-400 transition hover:border-emerald-500/50 hover:bg-emerald-500/5 hover:text-emerald-300 min-h-[92px]"
+            >
+              <span className="flex h-7 w-7 items-center justify-center rounded-xl border border-white/10 bg-zinc-900 text-emerald-400">
+                <IconPlus className="h-4 w-4" />
+              </span>
+              <span className="text-xs font-bold">Adicionar Cartão</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {loading && !invoice ? (
         <Spinner />
       ) : (
         <>
           {/* BENTO TOPO: HERO CARD DA FATURA + SIMULADOR DE CICLO */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
-          {/* HERO CARD DA FATURA NUBANK */}
+          {/* HERO CARD DA FATURA DO CARTÃO SELECIONADO */}
           <div
             className={`${
               !isSimple && invoice?.cycle ? 'xl:col-span-8' : 'xl:col-span-12'
-            } relative overflow-hidden rounded-3xl border border-purple-500/35 bg-gradient-to-br from-[#160926] via-zinc-950 to-[#0c0714] p-5 sm:p-6 shadow-2xl flex flex-col justify-between`}
+            } relative overflow-hidden rounded-3xl border bg-gradient-to-br from-zinc-950 via-zinc-950 to-black p-5 sm:p-6 shadow-2xl flex flex-col justify-between`}
+            style={{ borderColor: `${activeCardColor}55` }}
           >
-            <div className="pointer-events-none absolute -right-12 -top-12 h-52 w-52 rounded-full bg-purple-600/20 blur-3xl" />
-            <div className="pointer-events-none absolute -left-12 -bottom-12 h-44 w-44 rounded-full bg-indigo-600/10 blur-3xl" />
+            <div
+              className="pointer-events-none absolute -right-12 -top-12 h-52 w-52 rounded-full opacity-20 blur-3xl"
+              style={{ backgroundColor: activeCardColor }}
+            />
+            <div
+              className="pointer-events-none absolute -left-12 -bottom-12 h-44 w-44 rounded-full opacity-10 blur-3xl"
+              style={{ backgroundColor: activeCardColor }}
+            />
 
             <div
               className={`relative flex flex-wrap items-start justify-between gap-3 ${
@@ -362,13 +551,38 @@ export default function CreditCard() {
                   isOpen={heroCollapse.isOpen}
                   onToggle={heroCollapse.toggle}
                 />
-                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-purple-500/20 text-purple-300 border border-purple-400/30 shadow-inner">
+                <div
+                  className="flex h-11 w-11 items-center justify-center rounded-2xl border shadow-inner"
+                  style={{
+                    backgroundColor: `${activeCardColor}25`,
+                    borderColor: `${activeCardColor}55`,
+                    color: activeCardColor,
+                  }}
+                >
                   <IconCreditCard className="h-6 w-6" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-extrabold tracking-widest text-purple-300 uppercase">
-                    Nubank Mastercard
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="text-[10px] font-extrabold tracking-widest uppercase"
+                      style={{ color: activeCardColor }}
+                    >
+                      {activeCard?.name || 'Cartão de Crédito'}
+                    </span>
+                    {activeCard && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenEditCard(activeCard);
+                        }}
+                        className="rounded-lg border border-white/10 bg-zinc-900/80 px-1.5 py-0.5 text-[10px] font-bold text-zinc-400 hover:border-white/25 hover:text-white transition inline-flex items-center gap-1"
+                        title="Editar configurações deste cartão"
+                      >
+                        <IconEdit className="h-3 w-3" /> Editar
+                      </button>
+                    )}
+                  </div>
                   <h2 className="text-lg sm:text-xl font-extrabold text-white capitalize group-hover:text-purple-300 transition">
                     Fatura de {monthLabel(month)}
                   </h2>
@@ -407,7 +621,7 @@ export default function CreditCard() {
             </div>
 
             <CollapsibleContent isOpen={heroCollapse.isOpen}>
-                {/* Painel com 4 Cards: Total da Fatura, Pago, Restante, Saldo Nubank */}
+                {/* Painel com 4 Cards: Total da Fatura, Pago, Restante, Saldo da Conta Vinculada */}
                 <div className="relative mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 border-t border-white/[0.08] pt-5">
                   {/* 1. Total da Fatura (Nunca zera ao pagar) */}
                   <div className="rounded-2xl border border-white/[0.06] bg-black/40 p-3.5 sm:p-4">
@@ -469,25 +683,53 @@ export default function CreditCard() {
                     </p>
                   </div>
 
-                  {/* 4. Saldo Conta Nubank */}
+                  {/* 4. Saldo Conta Vinculada */}
                   <div className="rounded-2xl border border-white/[0.06] bg-black/40 p-3.5 sm:p-4">
-                    <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
-                      Saldo Conta Nubank
+                    <p className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider truncate">
+                      Saldo {linkedAccountName}
                     </p>
                     <p className="mt-1 text-xl sm:text-2xl lg:text-3xl font-black tracking-tight text-purple-300 tabular-nums">
-                      {formatBRL(currentNubankBalance)}
+                      {formatBRL(linkedAccountBalance)}
                     </p>
                     <p className="mt-1 text-xs text-zinc-400">
-                      {currentNubankBalance >= remainingAmount && remainingAmount > 0
-                        ? `Cobre o restante (sobra ${formatBRL(currentNubankBalance - remainingAmount)})`
+                      {linkedAccountBalance >= remainingAmount && remainingAmount > 0
+                        ? `Cobre o restante (sobra ${formatBRL(linkedAccountBalance - remainingAmount)})`
                         : remainingAmount === 0
                         ? 'Fatura quitada'
                         : remainingAmount > 0
-                        ? `Faltam ${formatBRL(remainingAmount - currentNubankBalance)}`
+                        ? `Faltam ${formatBRL(remainingAmount - linkedAccountBalance)}`
                         : 'Sem débitos'}
                     </p>
                   </div>
                 </div>
+
+                {/* Barra de uso do limite (quando configurado no cartão) */}
+                {activeCard && activeCard.limit_cents > 0 && (() => {
+                  const pct = Math.min(100, Math.round((invoiceTotal / activeCard.limit_cents) * 100));
+                  const avail = Math.max(0, activeCard.limit_cents - invoiceTotal);
+                  return (
+                    <div className="mt-3 rounded-2xl border border-white/[0.06] bg-zinc-950/60 px-4 py-2.5 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-zinc-400">
+                          Limite do cartão ({formatBRL(activeCard.limit_cents)}) •{' '}
+                          <strong className="text-white">{pct}% usado</strong>
+                        </span>
+                        <span className="text-emerald-300 font-bold tabular-nums">
+                          Disponível: {formatBRL(avail)}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                        <div
+                          className="h-full rounded-full transition-all duration-300"
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: pct >= 90 ? '#f43f5e' : activeCardColor,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Sub-painel: Compras à vista vs Compras parceladas */}
                 {!isSimple && (
@@ -516,7 +758,7 @@ export default function CreditCard() {
                         {invoice?.paid_at
                           ? `Liquidada em ${new Date(invoice.paid_at).toLocaleDateString('pt-BR')}`
                           : 'Fatura quitada'}{' '}
-                        • Total de {formatBRL(paidAmount)} abatido da conta Nubank
+                        • Total de {formatBRL(paidAmount)} abatido do saldo em conta
                       </span>
                       <button
                         onClick={handleReopenInvoice}
@@ -555,7 +797,7 @@ export default function CreditCard() {
                   ) : (
                     <div className="flex w-full items-center justify-between flex-wrap gap-3">
                       <span className="text-xs text-zinc-400">
-                        Ao pagar a fatura, o valor é deduzido automaticamente do seu saldo da conta Nubank.
+                        Ao pagar a fatura, o valor é deduzido automaticamente da conta escolhida ({linkedAccountName} por padrão).
                       </span>
                       <button
                         onClick={handleOpenPayModal}
@@ -571,7 +813,7 @@ export default function CreditCard() {
             </CollapsibleContent>
           </div>
 
-          {/* ================= ITEM 12: SIMULADOR DE FECHAMENTO (DIA 21) & VENCIMENTO (DIA 27) ================= */}
+          {/* ================= SIMULADOR DE FECHAMENTO & VENCIMENTO DO CARTÃO ================= */}
           {!isSimple && invoice?.cycle && (
             <div className="xl:col-span-4 rounded-3xl border border-purple-500/30 bg-gradient-to-br from-zinc-950 via-zinc-950 to-purple-950/25 p-5 shadow-xl space-y-4 flex flex-col justify-between">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -581,24 +823,24 @@ export default function CreditCard() {
                   </span>
                   <div>
                     <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-                      Ciclo da Fatura & Simulador de Fechamento
-                      {new Date().getDate() >= 21 && (
+                      Ciclo da Fatura & Fechamento
+                      {new Date().getDate() >= closingDay && (
                         <span className="rounded-full bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                           ✨ Melhor período de compra!
                         </span>
                       )}
                     </h3>
                     <p className="text-[11px] text-zinc-400">
-                      Sua fatura fecha sempre no <strong className="text-purple-300">dia 21</strong> e vence no <strong className="text-amber-300">dia 27</strong>
+                      Este cartão fecha no <strong className="text-purple-300">dia {closingDay}</strong> e vence no <strong className="text-amber-300">dia {dueDay}</strong>
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
                   <span className="rounded-xl border border-purple-500/30 bg-purple-500/10 px-2.5 py-1 font-bold text-purple-300">
-                    🔒 Fecha dia {invoice.cycle.closing_day}
+                    🔒 Fecha dia {closingDay}
                   </span>
                   <span className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-bold text-amber-300">
-                    ⚡ Vence dia {invoice.cycle.due_day}
+                    ⚡ Vence dia {dueDay}
                   </span>
                 </div>
               </div>
@@ -611,12 +853,12 @@ export default function CreditCard() {
                   <p className="mt-1 text-base font-extrabold text-white tabular-nums">
                     {formatBRL(invoice.cycle.before_closing_cents)}
                   </p>
-                  <span className="text-[10px] text-zinc-500">Compras do ciclo até dia 20</span>
+                  <span className="text-[10px] text-zinc-500">Compras do ciclo até {beforeClosingDayLabel}</span>
                 </div>
 
                 <div className="rounded-2xl border border-white/[0.06] bg-zinc-900/50 p-3.5">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-purple-300">
-                    Compras a partir do dia 21
+                    Compras a partir do dia {closingDay}
                   </span>
                   <p className="mt-1 text-base font-extrabold text-purple-300 tabular-nums">
                     {formatBRL(invoice.cycle.after_closing_cents)}
@@ -632,7 +874,7 @@ export default function CreditCard() {
                     {formatBRL(invoice.cycle.next_month_scheduled_cents)}
                   </p>
                   <span className="text-[10px] text-zinc-500">
-                    Compras pós-dia 21 + parcelas futuras
+                    Compras pós-dia {closingDay} + parcelas futuras
                   </span>
                 </div>
               </div>
@@ -793,104 +1035,153 @@ export default function CreditCard() {
                       {formatBRL(remainingAmount)}
                     </p>
                   </div>
-                  <div>
-                    <span className="text-zinc-400">Saldo atual Nubank:</span>
-                    <p className="font-bold text-purple-300 tabular-nums text-sm">
-                      {formatBRL(currentNubankBalance)}
-                    </p>
-                  </div>
+                  {(() => {
+                    const selectedPayAcc = accountsList.find((a) => a.account_id === payAccountId);
+                    const payAccName = selectedPayAcc?.name ?? linkedAccountName;
+                    const payAccBalance = selectedPayAcc?.current_cents ?? linkedAccountBalance;
+                    return (
+                      <div>
+                        <span className="text-zinc-400 truncate block">Saldo {payAccName}:</span>
+                        <p className="font-bold text-purple-300 tabular-nums text-sm">
+                          {formatBRL(payAccBalance)}
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
 
-                {/* Campo de valor customizado */}
-                <div className="mt-5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
-                      Quanto deseja pagar agora?
+                {/* Seleção da Conta que vai pagar a fatura */}
+                {accountsList.length > 0 && (
+                  <div className="mt-4 space-y-1.5">
+                    <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider block">
+                      Pagar com qual conta?
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setPayInput(centsToInput(remainingAmount))}
-                      className="text-[11px] font-bold text-purple-400 hover:text-purple-300 underline"
-                    >
-                      Pagar Fatura Inteira ({formatBRL(remainingAmount)})
-                    </button>
-                  </div>
-
-                  <div className="relative">
-                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-zinc-500">
-                      R$
-                    </span>
-                    <input
-                      type="text"
-                      inputMode="decimal"
-                      value={payInput}
-                      onChange={(e) => setPayInput(formatCurrencyInput(e.target.value))}
-                      placeholder="0,00"
-                      className="w-full rounded-xl border border-white/[0.1] bg-zinc-900 py-3 pl-11 pr-4 text-lg font-bold text-white placeholder:text-zinc-600 outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500"
-                    />
-                  </div>
-
-                  {/* Atalhos rápidos */}
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setPayInput(centsToInput(remainingAmount))}
-                      className="rounded-lg border border-purple-500/30 bg-purple-500/10 px-2.5 py-1 text-[11px] font-bold text-purple-300 hover:bg-purple-500/20 transition"
-                    >
-                      Pagar restante total ({formatBRL(remainingAmount)})
-                    </button>
-                    {currentNubankBalance > 0 && currentNubankBalance < remainingAmount && (
-                      <button
-                        type="button"
-                        onClick={() => setPayInput(centsToInput(currentNubankBalance))}
-                        className="rounded-lg border border-white/[0.08] bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 transition"
-                      >
-                        Pagar saldo Nubank ({formatBRL(currentNubankBalance)})
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Simulação em tempo real */}
-                {(() => {
-                  const toPayCents = parseBRL(payInput) ?? 0;
-                  const newNubankBalance = Math.max(0, currentNubankBalance - toPayCents);
-                  const newRemaining = Math.max(0, remainingAmount - toPayCents);
-                  const isOverRemaining = toPayCents > remainingAmount;
-                  const isOverBalance = toPayCents > currentNubankBalance;
-
-                  return (
-                    <div className="mt-4 space-y-2">
-                      <div className="rounded-xl border border-white/[0.06] bg-zinc-900/40 p-3 text-xs space-y-1.5">
-                        <div className="flex justify-between">
-                          <span className="text-zinc-400">Novo saldo Nubank após pagamento:</span>
-                          <span
-                            className={`font-bold tabular-nums ${
-                              isOverBalance ? 'text-amber-400' : 'text-zinc-200'
+                    <div className="grid grid-cols-2 gap-2">
+                      {accountsList.map((acc) => {
+                        const active = payAccountId === acc.account_id;
+                        return (
+                          <button
+                            key={acc.account_id}
+                            type="button"
+                            onClick={() => setPayAccountId(acc.account_id)}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                              active
+                                ? 'border-purple-500/70 bg-purple-500/15 text-white ring-1 ring-purple-500/40'
+                                : 'border-white/[0.08] bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
                             }`}
                           >
-                            {formatBRL(newNubankBalance)}
-                          </span>
+                            <span className="flex items-center gap-1.5 min-w-0 font-bold">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: acc.color || '#10b981' }}
+                              />
+                              <span className="truncate">{acc.name}</span>
+                            </span>
+                            <span className="text-[10px] font-semibold tabular-nums text-zinc-400 shrink-0">
+                              {formatBRL(acc.current_cents)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Campo de valor customizado */}
+                {(() => {
+                  const selectedPayAcc = accountsList.find((a) => a.account_id === payAccountId);
+                  const payAccName = selectedPayAcc?.name ?? linkedAccountName;
+                  const payAccBalance = selectedPayAcc?.current_cents ?? linkedAccountBalance;
+                  const toPayCents = parseBRL(payInput) ?? 0;
+                  const newAccBalance = Math.max(0, payAccBalance - toPayCents);
+                  const newRemaining = Math.max(0, remainingAmount - toPayCents);
+                  const isOverRemaining = toPayCents > remainingAmount;
+                  const isOverBalance = toPayCents > payAccBalance;
+
+                  return (
+                    <>
+                      <div className="mt-4 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-bold text-zinc-300 uppercase tracking-wider">
+                            Quanto deseja pagar agora?
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setPayInput(centsToInput(remainingAmount))}
+                            className="text-[11px] font-bold text-purple-400 hover:text-purple-300 underline"
+                          >
+                            Pagar Fatura Inteira ({formatBRL(remainingAmount)})
+                          </button>
                         </div>
-                        <div className="flex justify-between">
-                          <span className="text-zinc-400">Restante da fatura após pagar:</span>
-                          <span className="font-bold tabular-nums text-white">
-                            {formatBRL(newRemaining)}
+
+                        <div className="relative">
+                          <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-zinc-500">
+                            R$
                           </span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={payInput}
+                            onChange={(e) => setPayInput(formatCurrencyInput(e.target.value))}
+                            placeholder="0,00"
+                            className="w-full rounded-xl border border-white/[0.1] bg-zinc-900 py-3 pl-11 pr-4 text-lg font-bold text-white placeholder:text-zinc-600 outline-none focus:border-purple-500 focus:ring-1 focus:ring-purple-500"
+                          />
+                        </div>
+
+                        {/* Atalhos rápidos */}
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setPayInput(centsToInput(remainingAmount))}
+                            className="rounded-lg border border-purple-500/30 bg-purple-500/10 px-2.5 py-1 text-[11px] font-bold text-purple-300 hover:bg-purple-500/20 transition"
+                          >
+                            Pagar restante total ({formatBRL(remainingAmount)})
+                          </button>
+                          {payAccBalance > 0 && payAccBalance < remainingAmount && (
+                            <button
+                              type="button"
+                              onClick={() => setPayInput(centsToInput(payAccBalance))}
+                              className="rounded-lg border border-white/[0.08] bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 hover:bg-zinc-800 transition"
+                            >
+                              Pagar saldo {payAccName} ({formatBRL(payAccBalance)})
+                            </button>
+                          )}
                         </div>
                       </div>
 
-                      {isOverRemaining && (
-                        <p className="text-xs text-rose-400 font-medium">
-                          ⚠️ O valor informado ultrapassa o restante da fatura ({formatBRL(remainingAmount)}).
-                        </p>
-                      )}
-                      {isOverBalance && !isOverRemaining && (
-                        <p className="text-xs text-amber-400 font-medium">
-                          ⚠️ O valor é maior que o saldo em conta ({formatBRL(currentNubankBalance)}). O saldo Nubank ficará zerado.
-                        </p>
-                      )}
-                    </div>
+                      {/* Simulação em tempo real */}
+                      <div className="mt-4 space-y-2">
+                        <div className="rounded-xl border border-white/[0.06] bg-zinc-900/40 p-3 text-xs space-y-1.5">
+                          <div className="flex justify-between">
+                            <span className="text-zinc-400">Novo saldo {payAccName} após pagamento:</span>
+                            <span
+                              className={`font-bold tabular-nums ${
+                                isOverBalance ? 'text-amber-400' : 'text-zinc-200'
+                              }`}
+                            >
+                              {formatBRL(newAccBalance)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-zinc-400">Restante da fatura após pagar:</span>
+                            <span className="font-bold tabular-nums text-white">
+                              {formatBRL(newRemaining)}
+                            </span>
+                          </div>
+                        </div>
+
+                        {isOverRemaining && (
+                          <p className="text-xs text-rose-400 font-medium">
+                            ⚠️ O valor informado ultrapassa o restante da fatura ({formatBRL(remainingAmount)}).
+                          </p>
+                        )}
+                        {isOverBalance && !isOverRemaining && (
+                          <p className="text-xs text-amber-400 font-medium">
+                            ⚠️ O valor é maior que o saldo em conta ({formatBRL(payAccBalance)}). O saldo de {payAccName} ficará zerado.
+                          </p>
+                        )}
+                      </div>
+                    </>
                   );
                 })()}
 
@@ -1135,7 +1426,24 @@ export default function CreditCard() {
         categories={categories}
         isOpen={Boolean(editingExpense)}
         onClose={() => setEditingExpense(null)}
-        onSaved={load}
+        onSaved={() => load()}
+      />
+
+      <CreditCardFormModal
+        isOpen={showCardModal}
+        onClose={() => setShowCardModal(false)}
+        editingCard={editingCard}
+        accounts={accountsList}
+        totalCardsCount={cardsList.length}
+        onSaved={(newCardId) => {
+          if (newCardId) {
+            setSelectedCardId(newCardId);
+            setSearchParams({ card: String(newCardId) }, { replace: true });
+            load(newCardId);
+          } else {
+            load();
+          }
+        }}
       />
     </div>
   );

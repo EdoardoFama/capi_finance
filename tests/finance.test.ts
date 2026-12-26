@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   addMonthsToDate,
   addMonthsYM,
+  clampDayInMonth,
   computeCarryForwardBase,
   computeInstallmentEntry,
   computeInvestmentNetCategoryCents,
@@ -202,3 +203,29 @@ describe('parseSearchAmountCents (Busca Global por valor)', () => {
     expect(parseSearchAmountCents('0')).toBeNull();
   });
 });
+
+describe('múltiplos cartões (clampDayInMonth e fechamentos customizados)', () => {
+  it('limita dias de fechamento 29..31 ao último dia real de fevereiro', () => {
+    expect(clampDayInMonth('2026-02', 30)).toBe('2026-02-28');
+    expect(clampDayInMonth('2024-02', 30)).toBe('2024-02-29'); // ano bissexto
+    expect(clampDayInMonth('2026-04', 31)).toBe('2026-04-30');
+    expect(clampDayInMonth('2026-12', 10)).toBe('2026-12-10');
+  });
+
+  it('calcula janela da fatura com dia de fechamento diferente por cartão (ex: Bradesco dia 10, outro dia 30)', () => {
+    expect(invoiceBinds('2026-12', 10)).toEqual(['2026-11-10', '2026-12-10']);
+    expect(invoiceBinds('2026-03', 30)).toEqual(['2026-02-28', '2026-03-30']);
+  });
+
+  it('distribui parcelas futuras respeitando o dia de fechamento do cartão escolhido', () => {
+    // Cartão Bradesco fechando dia 10: compra em 15/11 já entra na fatura de Dezembro; parcela 2 vai para Janeiro
+    const p1 = computeInstallmentEntry('2026-11-15', 1, '2026-12', 10);
+    const p2 = computeInstallmentEntry('2026-11-15', 2, '2026-12', 10);
+    const p3 = computeInstallmentEntry('2026-11-15', 3, '2026-12', 10);
+
+    expect(p1).toEqual({ spent_on: '2026-11-15', reference_month: '2026-12' });
+    expect(p2).toEqual({ spent_on: '2026-12-10', reference_month: '2027-01' });
+    expect(p3).toEqual({ spent_on: '2027-01-10', reference_month: '2027-02' });
+  });
+});
+

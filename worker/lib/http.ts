@@ -65,10 +65,13 @@ export async function guardUnique<T>(fn: () => Promise<T>) {
 export const EXPENSE_SELECT = `SELECT e.id, e.category_id, c.name AS category_name, e.amount_cents,
   e.title, e.description, e.spent_on, COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) AS reference_month,
   e.payment_method, COALESCE(e.account_id, 'nubank') AS account_id,
+  e.credit_card_id, cc.name AS credit_card_name, cc.color AS credit_card_color,
   e.installment_current, e.installment_total,
   e.installment_group_id, COALESCE(e.tags, '') AS tags,
   COALESCE(e.needs_review, 0) AS needs_review, COALESCE(e.raw_merchant, '') AS raw_merchant,
-  e.created_at FROM expenses e JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id`;
+  e.created_at FROM expenses e
+  JOIN categories c ON c.id = e.category_id AND c.user_id = e.user_id
+  LEFT JOIN credit_cards cc ON cc.id = e.credit_card_id AND cc.user_id = e.user_id`;
 
 export const REMINDER_SELECT = `SELECT r.id, r.user_id, r.title, r.date, r.time, r.amount_cents,
   r.category_id, c.name AS category_name, r.is_completed, r.notify, r.recurrence, r.created_at
@@ -207,6 +210,207 @@ export async function ensureWebhookRulesTables(db: D1Database) {
     // Índice já existe
   }
   webhookRulesTablesEnsured = true;
+}
+
+export type CreditCardRow = {
+  id: number;
+  user_id: number;
+  name: string;
+  color: string;
+  account_id: string;
+  closing_day: number;
+  due_day: number;
+  limit_cents: number;
+  sort_order: number;
+};
+
+let creditCardTablesEnsured = false;
+
+// Helper para assegurar tabelas/colunas de múltiplos cartões de crédito (executado 1x por instância)
+export async function ensureCreditCardTables(db: D1Database) {
+  if (creditCardTablesEnsured) return;
+  try {
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS credit_cards (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#820ad1',
+        account_id TEXT NOT NULL DEFAULT 'nubank',
+        closing_day INTEGER NOT NULL DEFAULT 21,
+        due_day INTEGER NOT NULL DEFAULT 27,
+        limit_cents INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_credit_cards_user ON credit_cards(user_id)`),
+      db.prepare(`CREATE TABLE IF NOT EXISTS card_invoices (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        credit_card_id INTEGER NOT NULL REFERENCES credit_cards(id) ON DELETE CASCADE,
+        month TEXT NOT NULL,
+        is_paid INTEGER NOT NULL DEFAULT 0,
+        paid_at TEXT,
+        paid_amount_cents INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (user_id, credit_card_id, month)
+      )`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_card_invoices_user_card_month ON card_invoices(user_id, credit_card_id, month)`),
+    ]);
+  } catch {
+    // Tabelas já existem
+  }
+  try {
+    await db.prepare(`ALTER TABLE expenses ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL`).run();
+  } catch {
+    // Coluna já existe
+  }
+  try {
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_credit_card ON expenses(user_id, credit_card_id)`).run();
+  } catch {
+    // Índice já existe
+  }
+  try {
+    await db.prepare(`ALTER TABLE credit_card_payments ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL`).run();
+  } catch {
+    // Coluna já existe
+  }
+  try {
+    await db.prepare(`ALTER TABLE credit_card_payments ADD COLUMN card_name TEXT NOT NULL DEFAULT ''`).run();
+  } catch {
+    // Coluna já existe
+  }
+  try {
+    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_cc_payments_user_card_month ON credit_card_payments(user_id, credit_card_id, invoice_month)`).run();
+  } catch {
+    // Índice já existe
+  }
+  creditCardTablesEnsured = true;
+}
+
+const backfilledCreditCardUsers = new Set<number>();
+
+/**
+ * Garante que o usuário possua pelo menos 1 cartão de crédito cadastrado e faz o backfill
+ * de lançamentos/faturas/pagamentos legados sem credit_card_id para o cartão principal.
+ */
+export async function ensureUserCreditCards(db: D1Database, uid: number): Promise<CreditCardRow[]> {
+  await ensureCreditCardTables(db);
+
+  let { results: cards } = await db
+    .prepare(
+      `SELECT id, user_id, name, color, account_id, closing_day, due_day, limit_cents, sort_order
+       FROM credit_cards WHERE user_id = ? ORDER BY sort_order ASC, id ASC`,
+    )
+    .bind(uid)
+    .all<CreditCardRow>();
+
+  if (cards.length === 0) {
+    // Escolhe a conta Nubank se existir, senão a primeira conta do usuário
+    const firstAcc = await db
+      .prepare(
+        `SELECT slug, name, color FROM user_accounts
+         WHERE user_id = ?
+         ORDER BY CASE WHEN slug = 'nubank' THEN 0 ELSE 1 END, sort_order ASC, id ASC
+         LIMIT 1`,
+      )
+      .bind(uid)
+      .first<{ slug: string; name: string; color: string }>();
+
+    const defaultName = firstAcc
+      ? firstAcc.slug === 'nubank'
+        ? 'Nubank'
+        : firstAcc.name
+      : 'Nubank';
+    const defaultColor = firstAcc?.color || '#820ad1';
+    const defaultAccountId = firstAcc?.slug || 'nubank';
+
+    const created = await db
+      .prepare(
+        `INSERT INTO credit_cards (user_id, name, color, account_id, closing_day, due_day, limit_cents, sort_order)
+         VALUES (?, ?, ?, ?, 21, 27, 0, 1)
+         RETURNING id, user_id, name, color, account_id, closing_day, due_day, limit_cents, sort_order`,
+      )
+      .bind(uid, defaultName, defaultColor, defaultAccountId)
+      .first<CreditCardRow>();
+
+    if (created) {
+      cards = [created];
+      backfilledCreditCardUsers.delete(uid);
+    }
+  }
+
+  if (cards.length > 0 && !backfilledCreditCardUsers.has(uid)) {
+    const defaultCard = cards[0];
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `UPDATE expenses SET credit_card_id = ?
+             WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id IS NULL`,
+          )
+          .bind(defaultCard.id, uid),
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO card_invoices (user_id, credit_card_id, month, is_paid, paid_at, paid_amount_cents, created_at)
+             SELECT user_id, ?, month, is_paid, paid_at, paid_amount_cents, created_at
+             FROM credit_card_invoices
+             WHERE user_id = ?`,
+          )
+          .bind(defaultCard.id, uid),
+        db
+          .prepare(
+            `UPDATE credit_card_payments
+             SET credit_card_id = ?, card_name = CASE WHEN card_name = '' THEN ? ELSE card_name END
+             WHERE user_id = ? AND credit_card_id IS NULL`,
+          )
+          .bind(defaultCard.id, defaultCard.name, uid),
+      ]);
+    } catch {
+      // Caso a tabela legada não exista em algum ambiente novo, apenas garante o backfill de expenses
+      await db
+        .prepare(
+          `UPDATE expenses SET credit_card_id = ?
+           WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id IS NULL`,
+        )
+        .bind(defaultCard.id, uid)
+        .run()
+        .catch(() => {});
+    }
+    backfilledCreditCardUsers.add(uid);
+  }
+
+  return cards;
+}
+
+/**
+ * Valida e resolve qual cartão de crédito será usado para um lançamento ou consulta.
+ * Se rawCardId for fornecido, valida se pertence ao usuário; caso contrário tenta o cartão
+ * vinculado à conta (fallbackAccountId) e, por fim, o cartão principal.
+ */
+export async function resolveUserCreditCard(
+  db: D1Database,
+  uid: number,
+  rawCardId: unknown,
+  fallbackAccountId?: string,
+): Promise<CreditCardRow> {
+  const cards = await ensureUserCreditCards(db, uid);
+
+  if (rawCardId !== undefined && rawCardId !== null && rawCardId !== '') {
+    const parsedId = Number(rawCardId);
+    if (Number.isInteger(parsedId) && parsedId > 0) {
+      const owned = cards.find((card) => card.id === parsedId);
+      if (owned) return owned;
+      bad('Cartão de crédito inválido ou não pertence à sua conta', 403);
+    }
+  }
+
+  if (fallbackAccountId) {
+    const byAccount = cards.find((card) => card.account_id === fallbackAccountId);
+    if (byAccount) return byAccount;
+  }
+
+  return cards[0];
 }
 
 export async function assertCategory(c: { env: Env }, categoryId: number, userId: number) {

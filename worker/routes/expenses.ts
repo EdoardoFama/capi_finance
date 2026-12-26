@@ -20,10 +20,12 @@ import {
   buildAccountBalanceDeltaStmt,
   buildNewMonthBalanceInsert,
   cents,
+  ensureCreditCardTables,
   ensureInvestmentTables,
   ensureWebhookRulesTables,
   idParam,
   resolveUserAccountSlug,
+  resolveUserCreditCard,
   str,
 } from '../lib/http';
 
@@ -34,7 +36,7 @@ export const expensesRoutes = new Hono<AppEnv>();
 expensesRoutes.get('/expenses', async (c) => {
   const monthParam = c.req.query('month');
   monthRange(monthParam); // valida YYYY-MM
-  await ensureWebhookRulesTables(c.env.DB);
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const { results } = await c.env.DB.prepare(
     `${EXPENSE_SELECT} WHERE e.user_id = ? AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) = ?
      ORDER BY e.spent_on DESC, e.id DESC`,
@@ -47,7 +49,7 @@ expensesRoutes.get('/expenses', async (c) => {
 // Fila de "Compras para Revisar" (lançamentos vindos do webhook aguardando confirmação/parcelamento)
 expensesRoutes.get('/expenses/pending-review', async (c) => {
   const uid = c.get('userId');
-  await ensureWebhookRulesTables(c.env.DB);
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const { results } = await c.env.DB.prepare(
     `${EXPENSE_SELECT} WHERE e.user_id = ? AND COALESCE(e.needs_review, 0) = 1
      ORDER BY e.spent_on DESC, e.id DESC
@@ -72,13 +74,14 @@ expensesRoutes.post('/expenses/review-all', async (c) => {
 expensesRoutes.post('/expenses/:id/review', async (c) => {
   const uid = c.get('userId');
   const id = idParam(c.req.param('id'));
-  await ensureWebhookRulesTables(c.env.DB);
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const data = await body(c).catch(() => ({} as Record<string, unknown>));
 
   const existing = await c.env.DB.prepare(
     `SELECT id, category_id, amount_cents, title, description, spent_on,
             COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
             payment_method, COALESCE(account_id, 'nubank') AS account_id,
+            credit_card_id,
             COALESCE(installment_total, 1) AS installment_total,
             COALESCE(raw_merchant, '') AS raw_merchant
      FROM expenses WHERE id = ? AND user_id = ?`,
@@ -94,6 +97,7 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
       reference_month: string;
       payment_method: string;
       account_id: string;
+      credit_card_id: number | null;
       installment_total: number;
       raw_merchant: string;
     }>();
@@ -123,6 +127,16 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
       ? Math.max(1, Math.min(48, data.installments))
       : 1;
 
+  const resolvedCard =
+    existing.payment_method === 'credit'
+      ? await resolveUserCreditCard(
+          c.env.DB,
+          uid,
+          data.credit_card_id !== undefined ? data.credit_card_id : existing.credit_card_id,
+          existing.account_id,
+        )
+      : null;
+
   const stmts: D1PreparedStatement[] = [];
 
   // Se o usuário transformou uma compra à vista no crédito em parcelada (2x..48x)
@@ -135,11 +149,15 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
     const base = Math.floor(existing.amount_cents / requestedInstallments);
     const rem = existing.amount_cents % requestedInstallments;
     const firstAmount = base + rem;
+    const closingDay = resolvedCard?.closing_day ?? 21;
+    const cardId = resolvedCard?.id ?? existing.credit_card_id;
+    const cardAccountId = resolvedCard?.account_id ?? existing.account_id;
 
     stmts.push(
       c.env.DB.prepare(
         `UPDATE expenses
          SET category_id = ?, title = ?, description = ?, reference_month = ?,
+             account_id = ?, credit_card_id = ?,
              amount_cents = ?, installment_current = 1, installment_total = ?,
              installment_group_id = ?, needs_review = 0
          WHERE id = ? AND user_id = ?`,
@@ -148,6 +166,8 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
         newTitle,
         newDesc,
         newRefMonth,
+        cardAccountId,
+        cardId,
         firstAmount,
         requestedInstallments,
         groupId,
@@ -161,11 +181,12 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
         existing.spent_on,
         i,
         newRefMonth,
+        closingDay,
       );
       stmts.push(
         c.env.DB.prepare(
-          `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, 0, ?)`,
+          `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, 0, ?)`,
         ).bind(
           uid,
           newCategoryId,
@@ -174,7 +195,8 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
           newDesc,
           instDate,
           instRefMonth,
-          existing.account_id,
+          cardAccountId,
+          cardId,
           i,
           requestedInstallments,
           groupId,
@@ -186,9 +208,19 @@ expensesRoutes.post('/expenses/:id/review', async (c) => {
     stmts.push(
       c.env.DB.prepare(
         `UPDATE expenses
-         SET category_id = ?, title = ?, description = ?, reference_month = ?, needs_review = 0
+         SET category_id = ?, title = ?, description = ?, reference_month = ?,
+             account_id = ?, credit_card_id = ?, needs_review = 0
          WHERE id = ? AND user_id = ?`,
-      ).bind(newCategoryId, newTitle, newDesc, newRefMonth, id, uid),
+      ).bind(
+        newCategoryId,
+        newTitle,
+        newDesc,
+        newRefMonth,
+        resolvedCard?.account_id ?? existing.account_id,
+        resolvedCard?.id ?? existing.credit_card_id,
+        id,
+        uid,
+      ),
     );
   }
 
@@ -287,6 +319,7 @@ expensesRoutes.get('/expenses/range', async (c) => {
 // Helpers assertCategory e resolveUserAccountSlug importados de ./lib/http
 
 expensesRoutes.post('/expenses', async (c) => {
+  await ensureCreditCardTables(c.env.DB);
   const data = await body(c);
   const uid = c.get('userId');
   const categoryId = cents(data.category_id, 'categoria', { min: 1 })!;
@@ -300,10 +333,23 @@ expensesRoutes.post('/expenses', async (c) => {
   await assertCategory(c, categoryId, uid);
 
   // Conta de pagamento validada contra as contas do próprio usuário
-  const accountId = await resolveUserAccountSlug(c, data.account_id, uid);
+  let accountId = await resolveUserAccountSlug(c, data.account_id, uid);
 
   const rawMethod = typeof data.payment_method === 'string' ? data.payment_method : 'debit';
   const paymentMethod = ['debit', 'pix', 'credit', 'voucher'].includes(rawMethod) ? rawMethod : 'debit';
+
+  // Cartão de crédito (quando payment_method = 'credit')
+  let creditCardId: number | null = null;
+  let cardClosingDay = 21;
+  if (paymentMethod === 'credit') {
+    const card = await resolveUserCreditCard(c.env.DB, uid, data.credit_card_id, accountId);
+    creditCardId = card.id;
+    cardClosingDay = card.closing_day;
+    // Se escolheu explicitamente um cartão, mantém account_id alinhado à conta vinculada ao cartão
+    if (data.credit_card_id !== undefined && data.credit_card_id !== null && data.credit_card_id !== '') {
+      accountId = card.account_id;
+    }
+  }
 
   // Parcelamento (apenas permitido quando credit)
   const installments = paymentMethod === 'credit' && typeof data.installments === 'number' && Number.isInteger(data.installments) && data.installments > 1
@@ -312,16 +358,16 @@ expensesRoutes.post('/expenses', async (c) => {
 
   if (installments === 1) {
     const { id } = (await c.env.DB.prepare(
-      `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, tags)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?) RETURNING id`,
+      `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?) RETURNING id`,
     )
-      .bind(uid, categoryId, amount, title, description, spentOn, refMonth, paymentMethod, accountId, tags)
+      .bind(uid, categoryId, amount, title, description, spentOn, refMonth, paymentMethod, accountId, creditCardId, tags)
       .first<{ id: number }>())!;
     const row = await c.env.DB.prepare(`${EXPENSE_SELECT} WHERE e.id = ? AND e.user_id = ?`).bind(id, uid).first();
     return c.json(row, 201);
   }
 
-  // Parcelado em N vezes (parcelas futuras alinhadas no dia 21 do mês anterior ao fechamento)
+  // Parcelado em N vezes (parcelas futuras alinhadas no dia de fechamento do cartão)
   const groupId = randomToken();
   const installmentAmounts = splitInstallmentAmounts(amount, installments);
 
@@ -332,11 +378,12 @@ expensesRoutes.post('/expenses', async (c) => {
       spentOn,
       i,
       refMonth,
+      cardClosingDay,
     );
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, tags)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?)`,
+        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, installment_group_id, tags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, ?)`,
       ).bind(
         uid,
         categoryId,
@@ -346,6 +393,7 @@ expensesRoutes.post('/expenses', async (c) => {
         installmentDate,
         instRefMonth,
         accountId,
+        creditCardId,
         i,
         installments,
         groupId,
@@ -401,6 +449,7 @@ expensesRoutes.post('/expenses/batch-delete', async (c) => {
 });
 
 expensesRoutes.put('/expenses/:id', async (c) => {
+  await ensureCreditCardTables(c.env.DB);
   const id = idParam(c.req.param('id'));
   const data = await body(c);
   const uid = c.get('userId');
@@ -425,7 +474,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
   const current = await c.env.DB.prepare(
     `SELECT id, category_id, amount_cents, title, description, spent_on,
             COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
-            account_id, payment_method, installment_current, installment_total,
+            account_id, credit_card_id, payment_method, installment_current, installment_total,
             installment_group_id, tags
      FROM expenses WHERE id = ? AND user_id = ?`,
   )
@@ -439,6 +488,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
       spent_on: string;
       reference_month: string;
       account_id: string;
+      credit_card_id: number | null;
       payment_method: string;
       installment_current: number | null;
       installment_total: number | null;
@@ -452,6 +502,24 @@ expensesRoutes.put('/expenses/:id', async (c) => {
     : null;
 
   const effectiveMethod = rawMethod ?? current.payment_method;
+  let effectiveCreditCardId: number | null = null;
+  let effectiveClosingDay = 21;
+  if (effectiveMethod === 'credit') {
+    const requestedCardId =
+      data.credit_card_id !== undefined ? data.credit_card_id : current.credit_card_id;
+    const resolvedCard = await resolveUserCreditCard(
+      c.env.DB,
+      uid,
+      requestedCardId,
+      rawAccount ?? current.account_id,
+    );
+    effectiveCreditCardId = resolvedCard.id;
+    effectiveClosingDay = resolvedCard.closing_day;
+    if (data.credit_card_id !== undefined && data.credit_card_id !== null && data.credit_card_id !== '') {
+      rawAccount = resolvedCard.account_id;
+    }
+  }
+
   const currentTotal = Math.max(1, Number(current.installment_total || 1));
   const rawInstallments =
     typeof data.installments === 'number' && Number.isInteger(data.installments) && data.installments >= 1
@@ -529,7 +597,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
         c.env.DB.prepare(
           `UPDATE expenses
            SET category_id = ?, amount_cents = ?, title = ?, description = ?,
-               spent_on = ?, reference_month = ?, account_id = ?, payment_method = ?,
+               spent_on = ?, reference_month = ?, account_id = ?, credit_card_id = ?, payment_method = ?,
                installment_current = 1, installment_total = 1, installment_group_id = NULL, tags = ?
            WHERE id = ? AND user_id = ?`,
         ).bind(
@@ -540,6 +608,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
           baseSpentOn,
           baseRefMonth,
           effectiveAccount,
+          effectiveCreditCardId,
           effectiveMethod,
           effectiveTags,
           anchorId,
@@ -549,13 +618,13 @@ expensesRoutes.put('/expenses/:id', async (c) => {
     } else {
       const groupId = current.installment_group_id || randomToken();
       const installmentAmounts = splitInstallmentAmounts(totalCents, targetInstallments);
-      const firstEntry = computeInstallmentEntry(baseSpentOn, 1, baseRefMonth);
+      const firstEntry = computeInstallmentEntry(baseSpentOn, 1, baseRefMonth, effectiveClosingDay);
 
       stmts.push(
         c.env.DB.prepare(
           `UPDATE expenses
            SET category_id = ?, amount_cents = ?, title = ?, description = ?,
-               spent_on = ?, reference_month = ?, account_id = ?, payment_method = 'credit',
+               spent_on = ?, reference_month = ?, account_id = ?, credit_card_id = ?, payment_method = 'credit',
                installment_current = 1, installment_total = ?, installment_group_id = ?, tags = ?
            WHERE id = ? AND user_id = ?`,
         ).bind(
@@ -566,6 +635,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
           firstEntry.spent_on,
           firstEntry.reference_month,
           effectiveAccount,
+          effectiveCreditCardId,
           targetInstallments,
           groupId,
           effectiveTags,
@@ -575,11 +645,11 @@ expensesRoutes.put('/expenses/:id', async (c) => {
       );
 
       for (let i = 2; i <= targetInstallments; i++) {
-        const entry = computeInstallmentEntry(baseSpentOn, i, baseRefMonth);
+        const entry = computeInstallmentEntry(baseSpentOn, i, baseRefMonth, effectiveClosingDay);
         stmts.push(
           c.env.DB.prepare(
-            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, installment_current, installment_total, installment_group_id, tags)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?)`,
+            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, installment_group_id, tags)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, ?)`,
           ).bind(
             uid,
             effectiveCategory,
@@ -589,6 +659,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
             entry.spent_on,
             entry.reference_month,
             effectiveAccount,
+            effectiveCreditCardId,
             i,
             targetInstallments,
             groupId,
@@ -608,11 +679,21 @@ expensesRoutes.put('/expenses/:id', async (c) => {
       `UPDATE expenses SET category_id = COALESCE(?, category_id),
        title = COALESCE(?, title),
        account_id = COALESCE(?, account_id),
+       credit_card_id = ?,
        payment_method = COALESCE(?, payment_method),
        tags = COALESCE(?, tags)
        WHERE installment_group_id = ? AND user_id = ?`,
     )
-      .bind(categoryId ?? null, title ?? null, rawAccount, rawMethod, tags ?? null, current.installment_group_id, uid)
+      .bind(
+        categoryId ?? null,
+        title ?? null,
+        rawAccount,
+        effectiveCreditCardId,
+        rawMethod,
+        tags ?? null,
+        current.installment_group_id,
+        uid,
+      )
       .run();
   }
 
@@ -620,7 +701,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
     `UPDATE expenses SET category_id = COALESCE(?, category_id), amount_cents = COALESCE(?, amount_cents),
      title = COALESCE(?, title), description = COALESCE(?, description), spent_on = COALESCE(?, spent_on),
      reference_month = COALESCE(?, reference_month),
-     account_id = COALESCE(?, account_id), payment_method = COALESCE(?, payment_method),
+     account_id = COALESCE(?, account_id), credit_card_id = ?, payment_method = COALESCE(?, payment_method),
      tags = COALESCE(?, tags)
      WHERE id = ? AND user_id = ? RETURNING id`,
   )
@@ -632,6 +713,7 @@ expensesRoutes.put('/expenses/:id', async (c) => {
       spentOn ?? null,
       refMonth,
       rawAccount,
+      effectiveCreditCardId,
       rawMethod,
       tags ?? null,
       id,

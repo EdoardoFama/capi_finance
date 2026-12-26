@@ -57,10 +57,19 @@ export function splitInstallmentAmounts(totalCents: number, installments: number
   return Array.from({ length: count }, (_, idx) => (idx === 0 ? base + remainder : base));
 }
 
+/** Formata YYYY-MM-DD garantindo que o dia não ultrapasse o último dia real do mês (ex.: fev 28/29). */
+export function clampDayInMonth(ym: string, day: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const safeDay = Math.max(1, Math.min(31, Math.floor(day)));
+  const maxDay = new Date(y, m, 0).getDate();
+  const clamped = Math.min(safeDay, maxDay);
+  return `${ym}-${String(clamped).padStart(2, '0')}`;
+}
+
 /**
  * Gera a data real (spent_on) e o mês de referência (reference_month) de cada parcela.
  * - Parcela 1: mantém a data real da compra e o mês de referência escolhido pelo usuário.
- * - Parcelas 2..N: alinhadas no dia 21 do mês anterior à fatura (fechamento/virada),
+ * - Parcelas 2..N: alinhadas no dia de fechamento do mês anterior à fatura (virada),
  *   com reference_month apontando para o mês da fatura correspondente.
  */
 export function computeInstallmentEntry(
@@ -77,16 +86,15 @@ export function computeInstallmentEntry(
   const firstInvoiceMonth = day >= closingDay ? addMonthsYM(spentYM, 1) : spentYM;
   const targetInvoiceMonth = addMonthsYM(firstInvoiceMonth, installmentIndex - 1);
   const prevMonth = addMonthsYM(targetInvoiceMonth, -1);
-  const dStr = String(closingDay).padStart(2, '0');
   return {
-    spent_on: `${prevMonth}-${dStr}`,
+    spent_on: clampDayInMonth(prevMonth, closingDay),
     reference_month: targetInvoiceMonth,
   };
 }
 
 /**
- * Condição SQL da fatura do cartão (fecha dia 21, vence dia 27). Usa 2 binds (ver invoiceBinds).
- * Fatura do mês M = compras no crédito (à vista ou parceladas) entre dia 21 de (M-1) e dia 20 de M.
+ * Condição SQL da fatura do cartão. Usa 2 binds (ver invoiceBinds).
+ * Fatura do mês M = compras no crédito entre closingDay de (M-1) e (closingDay - 1) de M.
  */
 export const INVOICE_COND = `(spent_on >= ? AND spent_on < ?)`;
 
@@ -95,8 +103,7 @@ export function invoiceBinds(month: string | undefined, closingDay = 21): [strin
     badDomain('Mês inválido (use YYYY-MM)');
   }
   const prevKey = addMonthsYM(month, -1);
-  const d = String(closingDay).padStart(2, '0');
-  return [`${prevKey}-${d}`, `${month}-${d}`];
+  return [clampDayInMonth(prevKey, closingDay), clampDayInMonth(month, closingDay)];
 }
 
 /**

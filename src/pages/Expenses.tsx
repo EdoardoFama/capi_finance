@@ -85,7 +85,12 @@ export default function Expenses() {
   const [date, setDate] = useState(params.get('data') || todayISO());
   const [expenseRefMode, setExpenseRefMode] = useState<'current' | 'next'>('current');
   const [accountId, setAccountId] = useState<string>(params.get('conta') || '');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('debit');
+  const [creditCardId, setCreditCardId] = useState<number | null>(Number(params.get('cartao')) || null);
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(() => {
+    const m = params.get('metodo');
+    if (m === 'credit' || m === 'debit' || m === 'pix' || m === 'voucher') return m;
+    return params.has('cartao') ? 'credit' : 'debit';
+  });
   const [installments, setInstallments] = useState(1);
   const [isInstallmentModalOpen, setIsInstallmentModalOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -122,7 +127,7 @@ export default function Expenses() {
   }, [load, toast]);
 
   useEffect(() => {
-    if (params.has('categoria') || params.has('conta')) {
+    if (params.has('categoria') || params.has('conta') || params.has('cartao') || params.has('metodo')) {
       setParams({}, { replace: true });
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -139,6 +144,8 @@ export default function Expenses() {
     return [];
   }, [dash?.accounts]);
 
+  const creditCardsList = useMemo(() => dash?.credit_cards ?? [], [dash?.credit_cards]);
+
   useEffect(() => {
     if (accountsList.length > 0) {
       if (!accountId || !accountsList.some((a) => a.id === accountId)) {
@@ -150,12 +157,49 @@ export default function Expenses() {
     }
   }, [accountsList, accountId, inflowAccountId]);
 
+  useEffect(() => {
+    if (creditCardsList.length > 0) {
+      if (!creditCardId || !creditCardsList.some((c) => c.id === creditCardId)) {
+        const byAccount = creditCardsList.find((c) => c.account_id === accountId);
+        setCreditCardId((byAccount ?? creditCardsList[0]).id);
+      }
+    }
+  }, [creditCardsList, creditCardId, accountId]);
+
+  const selectedCard = useMemo(
+    () => creditCardsList.find((c) => c.id === creditCardId) ?? creditCardsList[0] ?? null,
+    [creditCardsList, creditCardId],
+  );
+
   const selected = dash?.categories.find((c) => c.id === categoryId);
+
+  function handleSelectAccount(accId: string) {
+    setAccountId(accId);
+    const matchedCard = creditCardsList.find((c) => c.account_id === accId);
+    if (matchedCard) {
+      setCreditCardId(matchedCard.id);
+    }
+  }
+
+  function handleSelectCreditCard(cardId: number) {
+    setCreditCardId(cardId);
+    const card = creditCardsList.find((c) => c.id === cardId);
+    if (card && accountsList.some((a) => a.id === card.account_id)) {
+      setAccountId(card.account_id);
+    }
+  }
 
   function handleSelectPaymentMethod(method: PaymentMethod) {
     setPaymentMethod(method);
     if (method === 'credit') {
-      setIsInstallmentModalOpen(true);
+      if (creditCardsList.length > 0) {
+        const matched = creditCardsList.find((c) => c.account_id === accountId);
+        if (matched) setCreditCardId(matched.id);
+        else if (!creditCardId) setCreditCardId(creditCardsList[0].id);
+      }
+      if (creditCardsList.length <= 1) {
+        setIsInstallmentModalOpen(true);
+      }
     } else {
       setInstallments(1);
     }
@@ -201,6 +245,11 @@ export default function Expenses() {
     if (!categoryId) return toast('Escolha uma categoria', 'error');
     setBusy(true);
 
+    const effectiveCardId =
+      paymentMethod === 'credit' ? (selectedCard?.id ?? creditCardId ?? undefined) : undefined;
+    const effectiveAccountId =
+      paymentMethod === 'credit' && selectedCard ? selectedCard.account_id : accountId;
+
     const payload = {
       amount_cents: cents,
       category_id: categoryId,
@@ -209,9 +258,10 @@ export default function Expenses() {
       tags: tags.trim(),
       spent_on: date,
       reference_month: expenseRefMonth,
-      account_id: accountId,
+      account_id: effectiveAccountId,
+      credit_card_id: effectiveCardId,
       payment_method: paymentMethod,
-      installments: accountId === 'nubank' && paymentMethod === 'credit' ? installments : 1,
+      installments: paymentMethod === 'credit' ? installments : 1,
     };
 
     try {
@@ -226,9 +276,13 @@ export default function Expenses() {
         });
         playSuccessSound('coin');
 
-        const accInfo = accountsList.find((a) => a.id === accountId);
-        if (accountId === 'nubank' && paymentMethod === 'credit' && installments > 1) {
-          toast(`${formatBRL(cents)} parcelado em ${installments}x de ${formatBRL(Math.round(cents / installments))}`);
+        const accInfo = accountsList.find((a) => a.id === effectiveAccountId);
+        if (paymentMethod === 'credit' && installments > 1) {
+          toast(
+            `${formatBRL(cents)} parcelado em ${installments}x de ${formatBRL(Math.round(cents / installments))}${selectedCard ? ` (${selectedCard.name})` : ''}`,
+          );
+        } else if (paymentMethod === 'credit' && selectedCard) {
+          toast(`${formatBRL(cents)} registrado no cartão ${selectedCard.name}`);
         } else {
           toast(`${formatBRL(cents)} registrado como saída em ${accInfo?.name ?? 'Conta'}`);
         }
@@ -241,9 +295,6 @@ export default function Expenses() {
       setDescription('');
       setTags('');
       setExpenseRefMode('current');
-      if (accountId === 'nubank') {
-        setPaymentMethod('debit');
-      }
       setInstallments(1);
 
       if (expenseRefMonth !== month) {
@@ -668,7 +719,7 @@ export default function Expenses() {
                       🧮 Calculadora
                     </button>
                   )}
-                  {accountId === 'nubank' && paymentMethod === 'credit' && installments > 1 && (
+                  {paymentMethod === 'credit' && installments > 1 && (
                     <button
                       type="button"
                       onClick={() => setIsInstallmentModalOpen(true)}
@@ -750,9 +801,7 @@ export default function Expenses() {
                       <button
                         type="button"
                         key={acc.id}
-                        onClick={() => {
-                          setAccountId(acc.id);
-                        }}
+                        onClick={() => handleSelectAccount(acc.id)}
                         className={`min-w-0 flex flex-col items-start justify-between rounded-2xl border p-3 text-left transition-all ${
                           active
                             ? 'border-emerald-500/80 bg-emerald-500/15 ring-2 ring-emerald-500/30 shadow-lg'
@@ -820,6 +869,92 @@ export default function Expenses() {
                   </span>
                 </button>
               </div>
+
+              {/* Seletor de Cartão de Crédito + Parcelamento rápido */}
+              {paymentMethod === 'credit' && (
+                <div className="rounded-2xl border border-purple-500/30 bg-purple-500/[0.06] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-purple-300">
+                      💳 Qual cartão de crédito?
+                    </span>
+                    <Link
+                      to="/cartao"
+                      className="text-[11px] font-bold text-emerald-400 hover:underline"
+                    >
+                      + Gerenciar cartões
+                    </Link>
+                  </div>
+
+                  {creditCardsList.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      {creditCardsList.map((card) => {
+                        const isCardActive = (selectedCard?.id ?? creditCardId) === card.id;
+                        return (
+                          <button
+                            key={card.id}
+                            type="button"
+                            onClick={() => handleSelectCreditCard(card.id)}
+                            className={`flex flex-col items-start rounded-xl border px-3 py-2 text-left transition ${
+                              isCardActive
+                                ? 'bg-zinc-900 text-white shadow-md'
+                                : 'border-white/[0.08] bg-zinc-950/60 text-zinc-400 hover:border-white/20 hover:text-zinc-200'
+                            }`}
+                            style={
+                              isCardActive
+                                ? {
+                                    borderColor: card.color,
+                                    boxShadow: `0 0 0 1px ${card.color}66`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <div className="flex items-center gap-1.5 w-full min-w-0">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: card.color }}
+                              />
+                              <span className="text-xs font-extrabold truncate">{card.name}</span>
+                            </div>
+                            <span className="mt-0.5 text-[10px] text-zinc-500">
+                              Fecha dia {card.closing_day} • Vence {card.due_day}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Atalho de Parcelamento */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+                    <span className="text-[11px] font-bold text-zinc-400">Parcelas:</span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[1, 2, 3, 4, 6, 10, 12].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setInstallments(n)}
+                          className={`rounded-lg border px-2 py-1 text-[11px] font-bold transition ${
+                            installments === n
+                              ? 'border-purple-400 bg-purple-500/30 text-purple-100'
+                              : 'border-white/[0.08] bg-zinc-900/70 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {n}x
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setIsInstallmentModalOpen(true)}
+                        className="rounded-lg border border-purple-500/30 bg-purple-500/10 px-2 py-1 text-[11px] font-bold text-purple-300 hover:bg-purple-500/20 transition"
+                      >
+                        {installments > 12 || ![1, 2, 3, 4, 6, 10, 12].includes(installments)
+                          ? `${installments}x • alterar`
+                          : 'Mais…'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 3. SELEÇÃO DE CATEGORIA (AGRUPADA POR FIXAS E VARIÁVEIS) */}
@@ -1306,6 +1441,30 @@ export default function Expenses() {
 
                     // Saída
                     const exp = item.data;
+                    const accInfo = accountsList.find((a) => a.id === exp.account_id);
+                    const cardInfo =
+                      exp.payment_method === 'credit'
+                        ? creditCardsList.find((c) => c.id === exp.credit_card_id)
+                        : null;
+                    const badgeLabel =
+                      exp.payment_method === 'credit'
+                        ? `${exp.credit_card_name || cardInfo?.name || accInfo?.name || 'Cartão'} • ${
+                            exp.installment_total > 1
+                              ? `Crédito (${exp.installment_current}/${exp.installment_total})`
+                              : 'Crédito'
+                          }`
+                        : `${accInfo?.name ?? exp.account_id.toUpperCase()}${
+                            exp.payment_method === 'pix'
+                              ? ' • Pix'
+                              : exp.payment_method === 'debit'
+                              ? ' • Débito'
+                              : ''
+                          }`;
+                    const badgeColor =
+                      exp.payment_method === 'credit'
+                        ? exp.credit_card_color || cardInfo?.color || '#a855f7'
+                        : accInfo?.color || '#10b981';
+
                     return (
                       <div
                         key={item.id}
@@ -1320,31 +1479,18 @@ export default function Expenses() {
                               {exp.category_name}
                             </span>
                             <span
-                              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border ${
-                                exp.account_id === 'nubank'
-                                  ? 'bg-purple-500/10 text-purple-300 border-purple-500/20'
-                                  : exp.account_id === 'pluxe_alimentacao'
-                                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                                  : exp.account_id === 'pluxe_refeicao'
-                                  ? 'bg-cyan-500/10 text-cyan-300 border-cyan-500/20'
-                                  : 'bg-orange-500/10 text-orange-300 border-orange-500/20'
-                              }`}
+                              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold border"
+                              style={{
+                                backgroundColor: `${badgeColor}1a`,
+                                borderColor: `${badgeColor}44`,
+                                color: '#f4f4f5',
+                              }}
                             >
-                              {exp.account_id === 'nubank'
-                                ? `Nubank • ${
-                                    exp.payment_method === 'credit'
-                                      ? exp.installment_total > 1
-                                        ? `Crédito (${exp.installment_current}/${exp.installment_total})`
-                                        : 'Crédito'
-                                      : exp.payment_method === 'pix'
-                                      ? 'Pix'
-                                      : 'Débito'
-                                  }`
-                                : exp.account_id === 'pluxe_alimentacao'
-                                ? 'Pluxe Alim.'
-                                : exp.account_id === 'pluxe_refeicao'
-                                ? 'Pluxe Ref.'
-                                : 'Alelo'}
+                              <span
+                                className="h-1.5 w-1.5 rounded-full shrink-0"
+                                style={{ backgroundColor: badgeColor }}
+                              />
+                              {badgeLabel}
                             </span>
                             {exp.reference_month && exp.reference_month !== exp.spent_on.slice(0, 7) && (
                               <span className="rounded-md px-2 py-0.5 text-[10px] font-bold border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 capitalize">
