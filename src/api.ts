@@ -805,6 +805,100 @@ export const reviewExpense = (
 export const reviewAllExpenses = () =>
   api<{ ok: boolean; reviewed: number }>('/expenses/review-all', { method: 'POST' });
 
+export type StatementExistingSnapshot = {
+  account_id: string;
+  period_start: string;
+  period_end: string;
+  expenses: {
+    id: number;
+    category_id: number;
+    amount_cents: number;
+    title: string;
+    description: string;
+    spent_on: string;
+    reference_month: string;
+    payment_method: string;
+    tags: string;
+    raw_merchant: string;
+  }[];
+  inflows: {
+    id: number;
+    amount_cents: number;
+    description: string;
+    note: string;
+    received_on: string;
+    reference_month: string;
+    is_investment_withdrawal: number;
+  }[];
+  rules: {
+    id: number;
+    pattern: string;
+    target_title: string;
+    category_id: number | null;
+    default_description: string;
+  }[];
+  learned: {
+    merchant_key: string;
+    title: string;
+    category_id: number;
+  }[];
+};
+
+export const getStatementExistingSnapshot = (params: {
+  account_id: string;
+  start: string;
+  end: string;
+}) =>
+  api<StatementExistingSnapshot>(
+    `/expenses/statement-existing?account_id=${encodeURIComponent(params.account_id)}&start=${encodeURIComponent(params.start)}&end=${encodeURIComponent(params.end)}`,
+  );
+
+export type ImportStatementItemPayload = {
+  date: string;
+  kind: 'expense' | 'inflow';
+  payment_method?: 'debit' | 'pix';
+  title: string;
+  raw_counterparty?: string;
+  description?: string;
+  note?: string;
+  amount_cents: number;
+  category_id?: number | null;
+  category_hint?: string;
+  reference_month?: string;
+};
+
+export type ImportStatementPayload = {
+  account_id: string;
+  period_start: string;
+  period_end: string;
+  replace_existing?: boolean;
+  preserve_customizations?: boolean;
+  update_balance?: boolean;
+  closing_balance_cents?: number;
+  balance_month?: string;
+  balance_anchor?: 'now' | 'period_end';
+  items: ImportStatementItemPayload[];
+};
+
+export type ImportStatementResponse = {
+  ok: boolean;
+  account_id: string;
+  period_start: string;
+  period_end: string;
+  deleted_expenses: number;
+  deleted_inflows: number;
+  imported_expenses: number;
+  imported_inflows: number;
+  skipped_count: number;
+  updated_balance_cents: number | null;
+};
+
+export const importAccountStatement = (payload: ImportStatementPayload) =>
+  api<ImportStatementResponse>('/expenses/import-statement', {
+    method: 'POST',
+    body: payload,
+  });
+
 
 
 

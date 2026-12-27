@@ -55,7 +55,12 @@ app.use('*', async (c, next) => {
 
   // 2. Validação do tamanho do payload pelo Content-Length
   const contentLength = Number(c.req.header('Content-Length') || 0);
-  const maxBytes = c.req.path === '/api/credit-card/import-invoice' ? 131_072 : MAX_PAYLOAD_BYTES;
+  const maxBytes =
+    c.req.path === '/api/expenses/import-statement'
+      ? 262_144
+      : c.req.path === '/api/credit-card/import-invoice'
+        ? 131_072
+        : MAX_PAYLOAD_BYTES;
   if (contentLength > maxBytes) {
     bad(`Payload excede o limite de segurança permitido (${Math.round(maxBytes / 1024)} KB)`, 413);
   }

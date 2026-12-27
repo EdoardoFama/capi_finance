@@ -28,6 +28,7 @@ import {
   IconSearch,
   IconTrash,
   IconTrendingUp,
+  IconUpload,
   Modal,
   MonthPicker,
   openNativePicker,
@@ -38,6 +39,7 @@ import {
 import { exportCsv, exportPdf, fetchExportData } from '../export';
 import EditExpenseModal from '../components/EditExpenseModal';
 import EditInflowModal from '../components/EditInflowModal';
+import ImportStatementModal from '../components/ImportStatementModal';
 import DistributionChart from '../components/DistributionChart';
 import MonthlyAnalyticsView from '../components/MonthlyAnalyticsView';
 
@@ -53,6 +55,7 @@ export default function History() {
   const listCollapse = useCollapsible('history_list', true);
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [exportScope, setExportScope] = useState<string>('all');
   const [exportStartMonth, setExportStartMonth] = useState<string>(month);
   const [exportEndMonth, setExportEndMonth] = useState<string>(month);
@@ -491,7 +494,16 @@ export default function History() {
           title="Extrato Completo"
           subtitle={`Histórico detalhado de saídas e entradas em ${monthLabel(month)}`}
         />
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-purple-500/40 bg-purple-500/15 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-purple-200 transition hover:bg-purple-500/25 hover:text-white"
+            title="Importar Extrato da Conta Nubank (PDF ou CSV)"
+          >
+            <IconUpload className="h-4 w-4 text-purple-300" />
+            Importar PDF/CSV
+          </button>
           {!isSimple && (
             <button
               onClick={() => setExportOpen(true)}
@@ -1383,6 +1395,19 @@ export default function History() {
         isOpen={Boolean(editingInflow)}
         onClose={() => setEditingInflow(null)}
         onSaved={load}
+      />
+      <ImportStatementModal
+        isOpen={importOpen}
+        onClose={() => setImportOpen(false)}
+        accounts={userAccounts}
+        categories={categories}
+        onImported={(refMonth) => {
+          if (refMonth && refMonth !== month) {
+            setMonth(refMonth);
+          } else {
+            load();
+          }
+        }}
       />
     </div>
   );

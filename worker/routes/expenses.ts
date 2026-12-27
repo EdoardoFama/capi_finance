@@ -3,6 +3,7 @@ import type { AppEnv } from '../types';
 import { randomToken } from '../auth';
 import {
   computeInstallmentEntry,
+  getTodayBrasilia,
   isDate,
   monthRange,
   resolveRefMonth,
@@ -10,6 +11,7 @@ import {
 } from '../domain/finance';
 import {
   deriveAutoRulePattern,
+  matchWebhookRule,
   normalizeRulePattern,
 } from '../domain/webhookRules';
 import {
@@ -897,5 +899,435 @@ expensesRoutes.delete('/inflows/:id', async (c) => {
     await c.env.DB.batch(stmts);
   }
   return c.json({ ok: true });
+});
+
+// ============================================================================
+// IMPORTAÇÃO E RECONCILIAÇÃO DE EXTRATO DA CONTA (PDF / CSV NUBANK)
+// ============================================================================
+
+const STATEMENT_HINT_SYNONYMS: Record<string, RegExp> = {
+  gasolina: /gasolina|combust|posto/i,
+  condomínio: /condom[ií]nio|aluguel|casa|moradia/i,
+  energia: /energia|luz|el[eé]trica|enel|energisa/i,
+  internet: /internet|fibra|brisanet|wifi/i,
+  'dados móveis': /dados\s*m[oó]veis|celular|telefone|vivo|claro|tim/i,
+  moto: /\bmoto\b|suhai/i,
+  farmácia: /farm[aá]cia|sa[uú]de|rem[eé]dio|m[eé]dic/i,
+  feira: /feira|mercado|supermercad|atacarejo|alimenta/i,
+  lanche: /lanche|restaurante|alimenta|comida|ifood|delivery/i,
+  carro: /\bcarro\b|uber|transporte|ve[íi]cul|mobilidade/i,
+  cabelo: /cabelo|barbearia|sal[aã]o|est[eé]tica/i,
+  assinaturas: /assinatura|streaming|servi[çc]o/i,
+  lidia: /lidia|esposa|fam[ií]lia/i,
+  compras: /compra|loja|outros|pessoal/i,
+};
+
+function findStatementCategoryByHint(
+  categories: { id: number; name: string }[],
+  hint?: string,
+): { id: number; name: string } | undefined {
+  if (!hint) return undefined;
+  const clean = hint.trim().toLowerCase();
+  if (!clean) return undefined;
+  const exact = categories.find((cat) => cat.name.trim().toLowerCase() === clean);
+  if (exact) return exact;
+  const rx = STATEMENT_HINT_SYNONYMS[clean];
+  if (rx) {
+    const syn = categories.find((cat) => rx.test(cat.name));
+    if (syn) return syn;
+  }
+  return categories.find((cat) => cat.name.toLowerCase().includes(clean));
+}
+
+expensesRoutes.get('/expenses/statement-existing', async (c) => {
+  const uid = c.get('userId');
+  const start = str(c.req.query('start') ?? '', 'data inicial')!;
+  const end = str(c.req.query('end') ?? '', 'data final')!;
+  if (!isDate(start) || !isDate(end) || start > end) {
+    bad('Período inválido para consulta de extrato');
+  }
+
+  const accountId = await resolveUserAccountSlug(c, c.req.query('account_id'), uid);
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureInvestmentTables(c.env.DB)]);
+
+  const [expRes, infRes, rulesRes, learnedRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT id, category_id, amount_cents, title, description, spent_on,
+              COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
+              payment_method, COALESCE(tags, '') AS tags, COALESCE(raw_merchant, '') AS raw_merchant
+       FROM expenses
+       WHERE user_id = ? AND account_id = ? AND payment_method != 'credit'
+         AND spent_on >= ? AND spent_on <= ?
+       ORDER BY spent_on ASC, id ASC`,
+    ).bind(uid, accountId, start, end),
+    c.env.DB.prepare(
+      `SELECT i.id, i.amount_cents, i.description, COALESCE(i.note, '') AS note, i.received_on,
+              COALESCE(i.reference_month, substr(i.received_on, 1, 7)) AS reference_month,
+              CASE WHEN iw.id IS NOT NULL THEN 1 ELSE 0 END AS is_investment_withdrawal
+       FROM inflows i
+       LEFT JOIN investment_withdrawals iw ON iw.inflow_id = i.id AND iw.user_id = i.user_id
+       WHERE i.user_id = ? AND i.account_id = ?
+         AND i.received_on >= ? AND i.received_on <= ?
+       ORDER BY i.received_on ASC, i.id ASC`,
+    ).bind(uid, accountId, start, end),
+    c.env.DB.prepare(
+      `SELECT id, pattern, target_title, category_id, default_description
+       FROM webhook_rules WHERE user_id = ? ORDER BY length(pattern) DESC, id DESC`,
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT LOWER(TRIM(COALESCE(NULLIF(raw_merchant, ''), title))) AS merchant_key,
+              title, category_id
+       FROM expenses
+       WHERE user_id = ? AND TRIM(COALESCE(NULLIF(raw_merchant, ''), title)) != ''
+       GROUP BY merchant_key
+       ORDER BY MAX(id) DESC
+       LIMIT 250`,
+    ).bind(uid),
+  ]);
+
+  return c.json({
+    account_id: accountId,
+    period_start: start,
+    period_end: end,
+    expenses: expRes.results ?? [],
+    inflows: infRes.results ?? [],
+    rules: rulesRes.results ?? [],
+    learned: learnedRes.results ?? [],
+  });
+});
+
+expensesRoutes.post('/expenses/import-statement', async (c) => {
+  const uid = c.get('userId');
+  await Promise.all([
+    ensureWebhookRulesTables(c.env.DB),
+    ensureCreditCardTables(c.env.DB),
+    ensureInvestmentTables(c.env.DB),
+  ]);
+
+  const data = await body(c, 262_144);
+  const accountId = await resolveUserAccountSlug(c, data.account_id, uid);
+  const periodStart = str(data.period_start, 'início do período')!;
+  const periodEnd = str(data.period_end, 'fim do período')!;
+  if (!isDate(periodStart) || !isDate(periodEnd) || periodStart > periodEnd) {
+    bad('Período do extrato inválido');
+  }
+
+  const rawItems = data.items;
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    bad('Selecione pelo menos uma movimentação para importar');
+  }
+  if (rawItems.length > 500) {
+    bad('Limite máximo de 500 movimentações por importação');
+  }
+
+  const replaceExisting = data.replace_existing !== false;
+  const preserveCustomizations = data.preserve_customizations !== false;
+  const updateBalance = data.update_balance === true;
+  const closingBalanceCents = updateBalance
+    ? (cents(data.closing_balance_cents ?? 0, 'saldo final da conta', { required: false, min: 0 }) ?? 0)
+    : null;
+  const balanceAnchor = data.balance_anchor === 'period_end' ? 'period_end' : 'now';
+
+  const [catsRes, rulesRes, existingExpRes, existingInfRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id, name FROM categories WHERE user_id = ? ORDER BY sort_order, id').bind(uid),
+    c.env.DB.prepare(
+      `SELECT id, pattern, target_title, category_id, default_description
+       FROM webhook_rules WHERE user_id = ? ORDER BY length(pattern) DESC, id DESC`,
+    ).bind(uid),
+    c.env.DB.prepare(
+      `SELECT id, category_id, amount_cents, title, description, spent_on,
+              COALESCE(reference_month, substr(spent_on, 1, 7)) AS reference_month,
+              COALESCE(tags, '') AS tags
+       FROM expenses
+       WHERE user_id = ? AND account_id = ? AND payment_method != 'credit'
+         AND spent_on >= ? AND spent_on <= ?
+       ORDER BY id ASC`,
+    ).bind(uid, accountId, periodStart, periodEnd),
+    c.env.DB.prepare(
+      `SELECT i.id, i.amount_cents, i.description, COALESCE(i.note, '') AS note, i.received_on,
+              COALESCE(i.reference_month, substr(i.received_on, 1, 7)) AS reference_month,
+              CASE WHEN iw.id IS NOT NULL THEN 1 ELSE 0 END AS is_investment_withdrawal
+       FROM inflows i
+       LEFT JOIN investment_withdrawals iw ON iw.inflow_id = i.id AND iw.user_id = i.user_id
+       WHERE i.user_id = ? AND i.account_id = ?
+         AND i.received_on >= ? AND i.received_on <= ?
+       ORDER BY i.id ASC`,
+    ).bind(uid, accountId, periodStart, periodEnd),
+  ]);
+
+  const categories = (catsRes.results ?? []) as { id: number; name: string }[];
+  if (categories.length === 0) {
+    bad('Crie pelo menos uma categoria antes de importar o extrato');
+  }
+  const categoryIds = new Set(categories.map((cat) => cat.id));
+  const fallbackCategory =
+    categories.find((cat) => cat.name.trim().toUpperCase() === 'OUTROS') ?? categories[0];
+
+  const rules = (rulesRes.results ?? []) as {
+    id: number;
+    pattern: string;
+    target_title: string;
+    category_id: number | null;
+    default_description: string;
+  }[];
+
+  type ExistingExpRow = {
+    id: number;
+    category_id: number;
+    amount_cents: number;
+    title: string;
+    description: string;
+    spent_on: string;
+    reference_month: string;
+    tags: string;
+  };
+  type ExistingInfRow = {
+    id: number;
+    amount_cents: number;
+    description: string;
+    note: string;
+    received_on: string;
+    reference_month: string;
+    is_investment_withdrawal: number;
+  };
+
+  const existingExpenses = (existingExpRes.results ?? []) as ExistingExpRow[];
+  const existingInflows = (existingInfRes.results ?? []) as ExistingInfRow[];
+
+  const expBuckets = new Map<string, ExistingExpRow[]>();
+  for (const row of existingExpenses) {
+    const key = `${row.spent_on}|${row.amount_cents}`;
+    const list = expBuckets.get(key) ?? [];
+    list.push(row);
+    expBuckets.set(key, list);
+  }
+
+  const infBuckets = new Map<string, ExistingInfRow[]>();
+  const protectedWithdrawalInflows = new Map<string, number>();
+  for (const row of existingInflows) {
+    const key = `${row.received_on}|${row.amount_cents}`;
+    if (Number(row.is_investment_withdrawal) === 1) {
+      protectedWithdrawalInflows.set(key, (protectedWithdrawalInflows.get(key) ?? 0) + 1);
+    } else {
+      const list = infBuckets.get(key) ?? [];
+      list.push(row);
+      infBuckets.set(key, list);
+    }
+  }
+
+  const nowUtc = new Date();
+  const nowUtcSql = nowUtc.toISOString().slice(0, 19).replace('T', ' ');
+  const tenSecAgoSql = new Date(nowUtc.getTime() - 10_000)
+    .toISOString()
+    .slice(0, 19)
+    .replace('T', ' ');
+  const todayUtcDate = nowUtc.toISOString().slice(0, 10);
+  const todayBrasilia = getTodayBrasilia();
+
+  const stmts: D1PreparedStatement[] = [];
+  let deletedExpenses = 0;
+  let deletedInflows = 0;
+
+  if (replaceExisting) {
+    deletedExpenses = existingExpenses.length;
+    deletedInflows = existingInflows.filter((r) => Number(r.is_investment_withdrawal) !== 1).length;
+
+    stmts.push(
+      c.env.DB.prepare(
+        `DELETE FROM expenses
+         WHERE user_id = ? AND account_id = ? AND payment_method != 'credit'
+           AND spent_on >= ? AND spent_on <= ?`,
+      ).bind(uid, accountId, periodStart, periodEnd),
+      c.env.DB.prepare(
+        `DELETE FROM inflows
+         WHERE user_id = ? AND account_id = ?
+           AND received_on >= ? AND received_on <= ?
+           AND id NOT IN (
+             SELECT inflow_id FROM investment_withdrawals
+             WHERE user_id = ? AND inflow_id IS NOT NULL
+           )`,
+      ).bind(uid, accountId, periodStart, periodEnd, uid),
+    );
+  }
+
+  let importedExpenses = 0;
+  let importedInflows = 0;
+  let skippedCount = 0;
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+
+    const kind = item.kind === 'inflow' ? 'inflow' : 'expense';
+    const itemDate = str(item.date, 'data da movimentação')!;
+    if (!isDate(itemDate)) bad(`Data inválida na movimentação: ${itemDate}`);
+    const amountCents = cents(item.amount_cents, 'valor da movimentação', { min: 1 })!;
+    const key = `${itemDate}|${amountCents}`;
+    const itemCreatedAt = itemDate < todayUtcDate ? `${itemDate} 12:00:00` : tenSecAgoSql;
+
+    if (kind === 'inflow') {
+      // Nunca duplica entradas já vinculadas a resgate de investimentos
+      const protectedQty = protectedWithdrawalInflows.get(key) ?? 0;
+      if (protectedQty > 0) {
+        protectedWithdrawalInflows.set(key, protectedQty - 1);
+        skippedCount += 1;
+        continue;
+      }
+
+      const matchedPrev = infBuckets.get(key)?.shift();
+      if (!replaceExisting && matchedPrev) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const rawTitle =
+        str(item.title ?? item.description ?? '', 'descrição da entrada', {
+          required: false,
+          max: 200,
+        }) ?? '';
+      const rawNote =
+        str(item.note ?? '', 'observação da entrada', { required: false, max: 300 }) ?? '';
+
+      const finalDesc =
+        (preserveCustomizations && matchedPrev && item.preserve_matched === true
+          ? matchedPrev.description
+          : rawTitle) || 'Entrada via Extrato';
+      const finalNote =
+        preserveCustomizations && matchedPrev && !rawNote ? matchedPrev.note : rawNote;
+      const refMonth = resolveRefMonth(
+        item.reference_month ?? matchedPrev?.reference_month,
+        itemDate,
+      );
+
+      stmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO inflows (user_id, account_id, amount_cents, description, note, received_on, reference_month, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(uid, accountId, amountCents, finalDesc, finalNote, itemDate, refMonth, itemCreatedAt),
+      );
+      importedInflows += 1;
+      continue;
+    }
+
+    // Saída (debit / pix)
+    const matchedPrev = expBuckets.get(key)?.shift();
+    if (!replaceExisting && matchedPrev) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const paymentMethod = item.payment_method === 'pix' ? 'pix' : 'debit';
+    const rawCounterparty =
+      typeof item.raw_counterparty === 'string' && item.raw_counterparty.trim()
+        ? item.raw_counterparty.trim().slice(0, 120)
+        : '';
+
+    let title = str(item.title, 'título da saída', { max: 120 })!;
+    let description =
+      str(item.description ?? '', 'observação', { required: false, max: 300 }) ?? '';
+    const tags =
+      preserveCustomizations && matchedPrev ? matchedPrev.tags : '';
+
+    let categoryId: number | null = null;
+    if (
+      item.category_id !== undefined &&
+      item.category_id !== null &&
+      item.category_id !== '' &&
+      categoryIds.has(Number(item.category_id))
+    ) {
+      categoryId = Number(item.category_id);
+    }
+
+    const matchedRule = matchWebhookRule(rawCounterparty || title, description, rules);
+    if (matchedRule) {
+      if (!matchedPrev && matchedRule.target_title) title = matchedRule.target_title;
+      if (!description && matchedRule.default_description) {
+        description = matchedRule.default_description;
+      }
+      if (!categoryId && matchedRule.category_id && categoryIds.has(matchedRule.category_id)) {
+        categoryId = matchedRule.category_id;
+      }
+    }
+
+    if (!categoryId && preserveCustomizations && matchedPrev && categoryIds.has(matchedPrev.category_id)) {
+      categoryId = matchedPrev.category_id;
+    }
+    if (!categoryId && typeof item.category_hint === 'string') {
+      categoryId = findStatementCategoryByHint(categories, item.category_hint)?.id ?? null;
+    }
+    if (!categoryId) {
+      categoryId = fallbackCategory.id;
+    }
+
+    const refMonth = resolveRefMonth(
+      item.reference_month ?? matchedPrev?.reference_month,
+      itemDate,
+    );
+
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO expenses (
+           user_id, category_id, amount_cents, title, description,
+           spent_on, reference_month, payment_method, account_id,
+           installment_current, installment_total, tags, needs_review, raw_merchant, created_at
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 0, ?, ?)`,
+      ).bind(
+        uid,
+        categoryId,
+        amountCents,
+        title,
+        description,
+        itemDate,
+        refMonth,
+        paymentMethod,
+        accountId,
+        tags,
+        (rawCounterparty || title).slice(0, 120),
+        itemCreatedAt,
+      ),
+    );
+    importedExpenses += 1;
+  }
+
+  // Atualiza saldo da conta com âncora temporal exata para refletir o valor final
+  let appliedBalanceCents: number | null = null;
+  if (updateBalance && closingBalanceCents !== null) {
+    const balanceMonth =
+      typeof data.balance_month === 'string' && /^\d{4}-\d{2}$/.test(data.balance_month)
+        ? data.balance_month
+        : periodEnd.slice(0, 7);
+    const anchorTimestamp =
+      balanceAnchor === 'period_end' && periodEnd < todayBrasilia
+        ? `${periodEnd} 23:59:59`
+        : nowUtcSql;
+
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO account_balances (user_id, month, account_id, initial_cents, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, month, account_id)
+         DO UPDATE SET initial_cents = excluded.initial_cents, updated_at = excluded.updated_at`,
+      ).bind(uid, balanceMonth, accountId, closingBalanceCents, anchorTimestamp),
+    );
+    appliedBalanceCents = closingBalanceCents;
+  }
+
+  for (let i = 0; i < stmts.length; i += 50) {
+    await c.env.DB.batch(stmts.slice(i, i + 50));
+  }
+
+  return c.json({
+    ok: true,
+    account_id: accountId,
+    period_start: periodStart,
+    period_end: periodEnd,
+    deleted_expenses: deletedExpenses,
+    deleted_inflows: deletedInflows,
+    imported_expenses: importedExpenses,
+    imported_inflows: importedInflows,
+    skipped_count: skippedCount,
+    updated_balance_cents: appliedBalanceCents,
+  });
 });
 
