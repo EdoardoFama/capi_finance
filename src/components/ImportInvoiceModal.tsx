@@ -103,6 +103,7 @@ export default function ImportInvoiceModal({
   const [newCardClosing, setNewCardClosing] = useState('21');
   const [newCardDue, setNewCardDue] = useState('27');
   const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const [projectFuture, setProjectFuture] = useState(true);
   const [parseError, setParseError] = useState('');
 
   useEffect(() => {
@@ -180,6 +181,15 @@ export default function ImportInvoiceModal({
     () => selectedRows.reduce((s, r) => s + r.amount_cents, 0),
     [selectedRows],
   );
+  const futureInstallmentsToProject = useMemo(
+    () =>
+      selectedRows.reduce(
+        (s, r) =>
+          s + (r.installment_total > r.installment_current ? r.installment_total - r.installment_current : 0),
+        0,
+      ),
+    [selectedRows],
+  );
   const allSelected = rows.length > 0 && selectedRows.length === rows.length;
 
   function toggleAll() {
@@ -222,6 +232,7 @@ export default function ImportInvoiceModal({
             : undefined,
         invoice_month: invoiceMonth,
         skip_duplicates: skipDuplicates,
+        project_future_installments: projectFuture,
         items: selectedRows.map((r) => ({
           spent_on: r.spent_on,
           title: r.title.trim() || r.raw_title,
@@ -236,6 +247,9 @@ export default function ImportInvoiceModal({
       });
 
       const msgParts = [`${res.imported_count} lançamento(s) importado(s) em ${res.card.name} (${monthLabel(res.invoice_month)})`];
+      if (res.projected_count && res.projected_count > 0) {
+        msgParts.push(`+${res.projected_count} parcela(s) futura(s) projetada(s)`);
+      }
       if (res.skipped_count > 0) {
         msgParts.push(`${res.skipped_count} já existente(s) ignorado(s)`);
       }
@@ -478,15 +492,28 @@ export default function ImportInvoiceModal({
                 )}
               </div>
 
-              <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={skipDuplicates}
-                  onChange={(e) => setSkipDuplicates(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-emerald-400"
-                />
-                <span>Ignorar duplicados já importados</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                {futureInstallmentsToProject > 0 && (
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={projectFuture}
+                      onChange={(e) => setProjectFuture(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-purple-400"
+                    />
+                    <span>Projetar +{futureInstallmentsToProject} parcela(s) futura(s)</span>
+                  </label>
+                )}
+                <label className="flex items-center gap-1.5 text-[11px] text-zinc-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={skipDuplicates}
+                    onChange={(e) => setSkipDuplicates(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-emerald-400"
+                  />
+                  <span>Ignorar duplicados já importados</span>
+                </label>
+              </div>
             </div>
           </div>
 

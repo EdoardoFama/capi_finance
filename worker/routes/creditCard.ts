@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { AppEnv } from '../types';
+import { randomToken } from '../auth';
 import {
   CARD_INVOICE_COND,
   CARD_INVOICE_COND_E,
@@ -665,6 +666,7 @@ creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
   }
 
   const skipDuplicates = data.skip_duplicates !== false;
+  const projectFutureInstallments = data.project_future_installments !== false;
 
   // 1. Resolve ou cria o cartão (e conta vinculada se solicitado)
   let targetCard: CreditCardRow;
@@ -718,7 +720,7 @@ creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
     targetCard = await resolveUserCreditCard(c.env.DB, uid, data.card_id);
   }
 
-  // 2. Carrega categorias, regras inteligentes e lançamentos já existentes nesta fatura (p/ deduplicação)
+  // 2. Carrega categorias, regras inteligentes e lançamentos já existentes nesta fatura e meses futuros (p/ deduplicação)
   const [catsRes, rulesRes, existingRes] = await c.env.DB.batch([
     c.env.DB.prepare('SELECT id, name FROM categories WHERE user_id = ? ORDER BY sort_order, id').bind(uid),
     c.env.DB.prepare(
@@ -726,10 +728,22 @@ creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
        FROM webhook_rules WHERE user_id = ? ORDER BY length(pattern) DESC, id DESC`,
     ).bind(uid),
     c.env.DB.prepare(
-      `SELECT spent_on, amount_cents, title, COALESCE(installment_current, 1) AS installment_current, COALESCE(installment_total, 1) AS installment_total
+      `SELECT spent_on, amount_cents, title,
+              COALESCE(invoice_month, reference_month, substr(spent_on, 1, 7)) AS eff_month,
+              COALESCE(installment_current, 1) AS installment_current,
+              COALESCE(installment_total, 1) AS installment_total
        FROM expenses
-       WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ? AND ${CARD_INVOICE_COND}`,
-    ).bind(uid, targetCard.id, ...cardInvoiceBinds(invoiceMonth, targetCard.closing_day, targetCard.due_day)),
+       WHERE user_id = ? AND payment_method = 'credit' AND credit_card_id = ?
+         AND (
+           ${CARD_INVOICE_COND}
+           OR COALESCE(invoice_month, reference_month, substr(spent_on, 1, 7)) >= ?
+         )`,
+    ).bind(
+      uid,
+      targetCard.id,
+      ...cardInvoiceBinds(invoiceMonth, targetCard.closing_day, targetCard.due_day),
+      invoiceMonth,
+    ),
   ]);
 
   const categories = (catsRes.results ?? []) as { id: number; name: string }[];
@@ -746,21 +760,43 @@ creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
     default_description: string;
   }[];
 
-  // Mapa de multiplicidade de itens já existentes nesta fatura (preserva 2 cobranças idênticas dentro do mesmo PDF)
+  // Mapa de multiplicidade de itens já existentes (preserva 2 cobranças idênticas no mesmo PDF
+  // e evita duplicação quando faturas consecutivas contêm parcelas já projetadas anteriormente)
   const existingCounts = new Map<string, number>();
+  const makeDedupKey = (
+    targetMonth: string,
+    spentOn: string,
+    amount: number,
+    instCur: number,
+    instTot: number,
+    cleanTitle: string,
+  ) =>
+    instTot > 1
+      ? `inst|${targetMonth}|${amount}|${instCur}|${instTot}|${cleanTitle.trim().toLowerCase()}`
+      : `one|${targetMonth}|${spentOn}|${amount}|${cleanTitle.trim().toLowerCase()}`;
+
   for (const row of (existingRes.results ?? []) as {
     spent_on: string;
     amount_cents: number;
     title: string;
+    eff_month: string;
     installment_current: number;
     installment_total: number;
   }[]) {
-    const key = `${row.spent_on}|${row.amount_cents}|${row.installment_current}|${row.installment_total}|${String(row.title || '').trim().toLowerCase()}`;
+    const key = makeDedupKey(
+      row.eff_month || invoiceMonth,
+      row.spent_on,
+      row.amount_cents,
+      row.installment_current,
+      row.installment_total,
+      String(row.title || ''),
+    );
     existingCounts.set(key, (existingCounts.get(key) ?? 0) + 1);
   }
 
   const insertStmts: D1PreparedStatement[] = [];
   let importedCount = 0;
+  let projectedCount = 0;
   let skippedCount = 0;
   let importedTotalCents = 0;
 
@@ -816,43 +852,111 @@ creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
       categoryId = fallbackCategory.id;
     }
 
-    const dedupKey = `${rawSpentOn}|${amountCents}|${instCurrent}|${instTotal}|${title.trim().toLowerCase()}`;
+    const groupId = instTotal > 1 ? randomToken() : null;
+    const dedupKey = makeDedupKey(
+      invoiceMonth,
+      rawSpentOn,
+      amountCents,
+      instCurrent,
+      instTotal,
+      title,
+    );
+    let currentSkipped = false;
     if (skipDuplicates) {
       const existingQty = existingCounts.get(dedupKey) ?? 0;
       if (existingQty > 0) {
         existingCounts.set(dedupKey, existingQty - 1);
         skippedCount += 1;
-        continue;
+        currentSkipped = true;
       }
     }
 
-    insertStmts.push(
-      c.env.DB.prepare(
-        `INSERT INTO expenses (
-           user_id, category_id, amount_cents, title, description,
-           spent_on, reference_month, invoice_month,
-           payment_method, account_id, credit_card_id,
-           installment_current, installment_total, needs_review, raw_merchant
-         )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, 0, ?)`,
-      ).bind(
-        uid,
-        categoryId,
-        amountCents,
-        title,
-        description,
-        rawSpentOn,
-        invoiceMonth,
-        invoiceMonth,
-        targetCard.account_id,
-        targetCard.id,
-        instCurrent,
-        instTotal,
-        (rawTitle || title).slice(0, 120),
-      ),
-    );
-    importedCount += 1;
-    importedTotalCents += amountCents;
+    if (!currentSkipped) {
+      insertStmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO expenses (
+             user_id, category_id, amount_cents, title, description,
+             spent_on, reference_month, invoice_month,
+             payment_method, account_id, credit_card_id,
+             installment_current, installment_total, installment_group_id, needs_review, raw_merchant
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, 0, ?)`,
+        ).bind(
+          uid,
+          categoryId,
+          amountCents,
+          title,
+          description,
+          rawSpentOn,
+          invoiceMonth,
+          invoiceMonth,
+          targetCard.account_id,
+          targetCard.id,
+          instCurrent,
+          instTotal,
+          groupId,
+          (rawTitle || title).slice(0, 120),
+        ),
+      );
+      importedCount += 1;
+      importedTotalCents += amountCents;
+    }
+
+    // Projeta automaticamente as parcelas futuras restantes (instCurrent+1 .. instTotal) nos meses seguintes
+    if (projectFutureInstallments && instTotal > 1 && instCurrent < instTotal) {
+      for (let nextInst = instCurrent + 1; nextInst <= instTotal; nextInst++) {
+        const offset = nextInst - instCurrent;
+        const futureMonth = addMonthsYM(invoiceMonth, offset);
+        const [futureSpentOn] = cardInvoicePeriod(
+          futureMonth,
+          targetCard.closing_day,
+          targetCard.due_day,
+        );
+        const futureKey = makeDedupKey(
+          futureMonth,
+          futureSpentOn,
+          amountCents,
+          nextInst,
+          instTotal,
+          title,
+        );
+        if (skipDuplicates) {
+          const existingFutureQty = existingCounts.get(futureKey) ?? 0;
+          if (existingFutureQty > 0) {
+            existingCounts.set(futureKey, existingFutureQty - 1);
+            continue;
+          }
+        }
+
+        insertStmts.push(
+          c.env.DB.prepare(
+            `INSERT INTO expenses (
+               user_id, category_id, amount_cents, title, description,
+               spent_on, reference_month, invoice_month,
+               payment_method, account_id, credit_card_id,
+               installment_current, installment_total, installment_group_id, needs_review, raw_merchant
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, 0, ?)`,
+          ).bind(
+            uid,
+            categoryId,
+            amountCents,
+            title,
+            description,
+            futureSpentOn,
+            futureMonth,
+            futureMonth,
+            targetCard.account_id,
+            targetCard.id,
+            nextInst,
+            instTotal,
+            groupId,
+            (rawTitle || title).slice(0, 120),
+          ),
+        );
+        projectedCount += 1;
+      }
+    }
   }
 
   // Executa em lotes de 50 statements para respeitar limites do D1
@@ -866,6 +970,7 @@ creditCardRoutes.post('/credit-card/import-invoice', async (c) => {
       card: targetCard,
       invoice_month: invoiceMonth,
       imported_count: importedCount,
+      projected_count: projectedCount,
       skipped_count: skippedCount,
       total_cents: importedTotalCents,
     },

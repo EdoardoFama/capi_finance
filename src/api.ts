@@ -462,6 +462,7 @@ export type ImportInvoicePayload = {
   };
   invoice_month: string;
   skip_duplicates?: boolean;
+  project_future_installments?: boolean;
   items: ImportInvoiceItemPayload[];
 };
 
@@ -470,6 +471,7 @@ export type ImportInvoiceResponse = {
   card: CreditCardItem;
   invoice_month: string;
   imported_count: number;
+  projected_count?: number;
   skipped_count: number;
   total_cents: number;
 };
