@@ -4,7 +4,14 @@ import { useAuth, useToast, useConfirm } from '../context';
 import { Card, CollapseButton, CollapsibleContent, PageTitle, Spinner, useCollapsible } from '../components/ui';
 
 function eventBadge(eventType: string) {
-  if (eventType.includes('FAILED') || eventType.includes('DESTROYED') || eventType.includes('BLOCKED')) {
+  if (
+    eventType.includes('FAILED') ||
+    eventType.includes('DESTROYED') ||
+    eventType.includes('BLOCKED') ||
+    eventType.includes('ERROR') ||
+    eventType.includes('UNAUTHORIZED') ||
+    eventType.includes('INVALID')
+  ) {
     return {
       label: eventType,
       cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30',

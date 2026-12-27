@@ -9,11 +9,13 @@ import {
   matchWebhookRule,
   normalizeRulePattern,
 } from '../domain/webhookRules';
+import { parseWebhookPayload } from '../domain/webhookPayload';
 import {
   assertCategory,
   bad,
   body,
   buildNewMonthBalanceInsert,
+  ensureCreditCardTables,
   ensureWebhookRulesTables,
   idParam,
   resolveUserCreditCard,
@@ -281,6 +283,7 @@ webhooksRoutes.post('/user/webhook-token/regenerate', async (c) => {
 
 webhooksRoutes.get('/user/webhook-logs', async (c) => {
   const uid = c.get('userId');
+  await ensureWebhookRulesTables(c.env.DB);
   const { results } = await c.env.DB.prepare(
     `SELECT id, title, body, parsed_type, status, result_summary, expense_id, created_at
      FROM webhook_logs
@@ -295,6 +298,7 @@ webhooksRoutes.get('/user/webhook-logs', async (c) => {
 webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
   const uid = c.get('userId');
   const logId = idParam(c.req.param('id'));
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const log = await c.env.DB.prepare(
     'SELECT id, title, body FROM webhook_logs WHERE id = ? AND user_id = ?',
   )
@@ -328,7 +332,7 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
 
   const { id: expId } = (await c.env.DB.prepare(
     `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, credit_card_id, installment_current, installment_total, needs_review, raw_merchant)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'nubank', ?, 1, 1, 1, ?) RETURNING id`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?) RETURNING id`,
   )
     .bind(
       uid,
@@ -338,6 +342,7 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
       resolved.description,
       today,
       parsed.payment_method,
+      webhookCard?.account_id ?? 'nubank',
       webhookCard?.id ?? null,
       rawMerchant.slice(0, 120),
     )
@@ -369,7 +374,19 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
     c.req.header('X-Api-Key') || (authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined);
   if (!token) token = c.req.query('token') || undefined;
 
-  const rawData: Record<string, any> = (await body(c).catch(() => ({}))) as Record<string, any>;
+  const rawText = await c.req.text().catch(() => '');
+  const rawData: Record<string, any> = parseWebhookPayload(rawText, c.req.header('Content-Type') || '', {
+    title: c.req.query('title'),
+    notification_title: c.req.query('notification_title'),
+    header: c.req.query('header'),
+    text: c.req.query('text'),
+    notification_text: c.req.query('notification_text'),
+    message: c.req.query('message'),
+    content: c.req.query('content'),
+    token: c.req.query('token'),
+    test: c.req.query('test'),
+    ping: c.req.query('ping'),
+  });
   if (!token && typeof rawData.token === 'string') {
     token = rawData.token;
   }
@@ -397,6 +414,12 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
       message: `Conexão bem-sucedida para o usuário ${user.username}! Capi Finance pronto para receber notificações.`,
     });
   }
+
+  // Garante tabelas e colunas usadas por todos os fluxos do webhook (débito, pix, crédito, estorno e logs)
+  await Promise.all([
+    ensureWebhookRulesTables(c.env.DB),
+    ensureCreditCardTables(c.env.DB),
+  ]);
 
   const title = String(rawData.title || rawData.notification_title || rawData.header || '').trim();
   const text = String(rawData.text || rawData.notification_text || rawData.message || rawData.content || '').trim();
@@ -464,283 +487,326 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
     });
   }
 
-  if (parsed.type === 'refund') {
-    const matchingExpense = await c.env.DB.prepare(
-      `SELECT id, title, amount_cents FROM expenses
-       WHERE user_id = ? AND amount_cents = ?
-       ORDER BY id DESC LIMIT 1`,
-    )
-      .bind(user.id, parsed.amount_cents)
-      .first<{ id: number; title: string; amount_cents: number }>();
-
-    if (matchingExpense) {
-      await c.env.DB.prepare('DELETE FROM expenses WHERE id = ? AND user_id = ?')
-        .bind(matchingExpense.id, user.id)
-        .run();
-
-      const summary = `Estorno automático: lançamento "${matchingExpense.title}" (R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}) revertido!`;
-      await c.env.DB.prepare(
-        `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary, expense_id)
-         VALUES (?, ?, ?, ?, 'refund', 'processed', ?, ?)`,
+  try {
+    if (parsed.type === 'refund') {
+      const matchingExpense = await c.env.DB.prepare(
+        `SELECT id, title, amount_cents FROM expenses
+         WHERE user_id = ? AND amount_cents = ?
+         ORDER BY id DESC LIMIT 1`,
       )
-        .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, summary, matchingExpense.id)
-        .run();
+        .bind(user.id, parsed.amount_cents)
+        .first<{ id: number; title: string; amount_cents: number }>();
 
-      return c.json({
-        ok: true,
-        action: 'refund_reverted',
-        message: summary,
-        reverted_expense_id: matchingExpense.id,
-      });
-    } else {
-      const { id: inflowId } = (await c.env.DB.prepare(
-        `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
-         VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
-      )
-        .bind(user.id, parsed.amount_cents, `Estorno/Reembolso: ${parsed.title}`, today)
-        .first<{ id: number }>())!;
+      if (matchingExpense) {
+        await c.env.DB.prepare('DELETE FROM expenses WHERE id = ? AND user_id = ?')
+          .bind(matchingExpense.id, user.id)
+          .run();
 
-      const summary = `Estorno creditado como entrada: R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
-      await c.env.DB.prepare(
-        `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary)
-         VALUES (?, ?, ?, ?, 'refund', 'processed', ?)`,
-      )
-        .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, summary)
-        .run();
-
-      return c.json({
-        ok: true,
-        action: 'refund_credited',
-        inflow_id: inflowId,
-        message: summary,
-      });
-    }
-  }
-
-  if (parsed.type === 'expense') {
-    const existing = await c.env.DB.prepare(
-      `SELECT id FROM expenses
-       WHERE user_id = ? AND amount_cents = ? AND title = ? AND created_at > datetime('now', '-2 minutes')`,
-    )
-      .bind(user.id, parsed.amount_cents, parsed.title)
-      .first<{ id: number }>();
-
-    if (existing) {
-      return c.json({
-        ok: true,
-        action: 'ignored_duplicate',
-        message: 'Lançamento já registrado recentemente (anti-duplicação)',
-        expense_id: existing.id,
-      });
-    }
-
-    const rawMerchant = parsed.title || 'Compra Nubank';
-    const resolved = await resolveSmartWebhookFields(
-      c.env.DB,
-      user.id,
-      rawMerchant,
-      text,
-      parsed.description,
-      parsed.category_hint,
-    );
-
-    const categoryId = resolved.categoryId;
-    const finalTitle = resolved.title;
-    const finalDescription = resolved.description;
-    const formattedAmount = `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
-    const notificationMsg = `Compra de ${formattedAmount} em ${finalTitle} lançada em ${resolved.categoryName}!`;
-
-    const webhookCard =
-      parsed.payment_method === 'credit'
-        ? await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank')
-        : null;
-
-    if (parsed.installments <= 1) {
-      const { id } = (await c.env.DB.prepare(
-        `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, credit_card_id, installment_current, installment_total, needs_review, raw_merchant)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?) RETURNING id`,
-      )
-        .bind(
-          user.id,
-          categoryId,
-          parsed.amount_cents,
-          finalTitle,
-          finalDescription,
-          today,
-          parsed.payment_method,
-          webhookCard?.account_id ?? 'nubank',
-          webhookCard?.id ?? null,
-          rawMerchant.slice(0, 120),
+        const summary = `Estorno automático: lançamento "${matchingExpense.title}" (R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}) revertido!`;
+        await c.env.DB.prepare(
+          `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary, expense_id)
+           VALUES (?, ?, ?, ?, 'refund', 'processed', ?, ?)`,
         )
-        .first<{ id: number }>())!;
+          .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, summary, matchingExpense.id)
+          .run();
 
-      await c.env.DB.prepare(
-        `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary, expense_id)
-         VALUES (?, ?, ?, ?, 'expense', 'processed', ?, ?)`,
-      )
-        .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, notificationMsg, id)
-        .run();
-
-      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE', `Despesa automática: ${finalTitle} (${formattedAmount})`, user.id);
-
-      return c.json(
-        {
+        return c.json({
           ok: true,
-          action: 'expense_created',
-          notification_message: notificationMsg,
-          data: {
-            id,
-            title: finalTitle,
-            raw_merchant: rawMerchant,
-            amount_cents: parsed.amount_cents,
-            amount_formatted: formattedAmount,
-            category: resolved.categoryName,
-            matched_rule_id: resolved.matchedRuleId,
-            learned_from_history: resolved.learnedFromHistory,
-            payment_method: parsed.payment_method,
-            spent_on: today,
-            needs_review: true,
-          },
-        },
-        201,
-      );
-    } else {
-      const groupId = randomToken();
-      const baseInstallment = Math.floor(parsed.amount_cents / parsed.installments);
-      const remainder = parsed.amount_cents % parsed.installments;
-      const instCard = webhookCard ?? (await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank'));
+          action: 'refund_reverted',
+          message: summary,
+          reverted_expense_id: matchingExpense.id,
+        });
+      } else {
+        const { id: inflowId } = (await c.env.DB.prepare(
+          `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
+           VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
+        )
+          .bind(user.id, parsed.amount_cents, `Estorno/Reembolso: ${parsed.title}`, today)
+          .first<{ id: number }>())!;
 
-      const statements: D1PreparedStatement[] = [];
-      for (let i = 1; i <= parsed.installments; i++) {
-        const instAmount = i === 1 ? baseInstallment + remainder : baseInstallment;
-        const { spent_on: instDate, reference_month: instRefMonth } = computeInstallmentEntry(
-          today,
-          i,
-          today.slice(0, 7),
-          instCard.closing_day,
-        );
-        statements.push(
-          c.env.DB.prepare(
-            `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, ?, ?)`,
-          ).bind(
+        const summary = `Estorno creditado como entrada: R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
+        await c.env.DB.prepare(
+          `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary)
+           VALUES (?, ?, ?, ?, 'refund', 'processed', ?)`,
+        )
+          .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, summary)
+          .run();
+
+        return c.json({
+          ok: true,
+          action: 'refund_credited',
+          inflow_id: inflowId,
+          message: summary,
+        });
+      }
+    }
+
+    if (parsed.type === 'expense') {
+      const existing = await c.env.DB.prepare(
+        `SELECT id FROM expenses
+         WHERE user_id = ? AND amount_cents = ? AND title = ? AND created_at > datetime('now', '-2 minutes')`,
+      )
+        .bind(user.id, parsed.amount_cents, parsed.title)
+        .first<{ id: number }>();
+
+      if (existing) {
+        await c.env.DB.prepare(
+          `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary, expense_id)
+           VALUES (?, ?, ?, ?, 'duplicate', 'duplicate', 'Ignorado por anti-duplicação (mesmo lançamento nos últimos 2 min)', ?)`,
+        )
+          .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, existing.id)
+          .run();
+
+        return c.json({
+          ok: true,
+          action: 'ignored_duplicate',
+          message: 'Lançamento já registrado recentemente (anti-duplicação)',
+          expense_id: existing.id,
+        });
+      }
+
+      const rawMerchant = parsed.title || 'Compra Nubank';
+      const resolved = await resolveSmartWebhookFields(
+        c.env.DB,
+        user.id,
+        rawMerchant,
+        text,
+        parsed.description,
+        parsed.category_hint,
+      );
+
+      const categoryId = resolved.categoryId;
+      const finalTitle = resolved.title;
+      const finalDescription = resolved.description;
+      const formattedAmount = `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
+      const notificationMsg = `Compra de ${formattedAmount} em ${finalTitle} lançada em ${resolved.categoryName}!`;
+
+      const webhookCard =
+        parsed.payment_method === 'credit'
+          ? await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank')
+          : null;
+
+      if (parsed.installments <= 1) {
+        const { id } = (await c.env.DB.prepare(
+          `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, credit_card_id, installment_current, installment_total, needs_review, raw_merchant)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 1, ?) RETURNING id`,
+        )
+          .bind(
             user.id,
             categoryId,
-            instAmount,
+            parsed.amount_cents,
             finalTitle,
             finalDescription,
-            instDate,
-            instRefMonth,
-            instCard.account_id,
-            instCard.id,
-            i,
-            parsed.installments,
-            groupId,
-            i === 1 ? 1 : 0,
+            today,
+            parsed.payment_method,
+            webhookCard?.account_id ?? 'nubank',
+            webhookCard?.id ?? null,
             rawMerchant.slice(0, 120),
-          ),
+          )
+          .first<{ id: number }>())!;
+
+        await c.env.DB.prepare(
+          `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary, expense_id)
+           VALUES (?, ?, ?, ?, 'expense', 'processed', ?, ?)`,
+        )
+          .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, notificationMsg, id)
+          .run();
+
+        await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE', `Despesa automática: ${finalTitle} (${formattedAmount})`, user.id);
+
+        return c.json(
+          {
+            ok: true,
+            action: 'expense_created',
+            notification_message: notificationMsg,
+            data: {
+              id,
+              title: finalTitle,
+              raw_merchant: rawMerchant,
+              amount_cents: parsed.amount_cents,
+              amount_formatted: formattedAmount,
+              category: resolved.categoryName,
+              matched_rule_id: resolved.matchedRuleId,
+              learned_from_history: resolved.learnedFromHistory,
+              payment_method: parsed.payment_method,
+              spent_on: today,
+              needs_review: true,
+            },
+          },
+          201,
+        );
+      } else {
+        const groupId = randomToken();
+        const baseInstallment = Math.floor(parsed.amount_cents / parsed.installments);
+        const remainder = parsed.amount_cents % parsed.installments;
+        const instCard = webhookCard ?? (await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank'));
+
+        const statements: D1PreparedStatement[] = [];
+        for (let i = 1; i <= parsed.installments; i++) {
+          const instAmount = i === 1 ? baseInstallment + remainder : baseInstallment;
+          const { spent_on: instDate, reference_month: instRefMonth } = computeInstallmentEntry(
+            today,
+            i,
+            today.slice(0, 7),
+            instCard.closing_day,
+          );
+          statements.push(
+            c.env.DB.prepare(
+              `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, reference_month, payment_method, account_id, credit_card_id, installment_current, installment_total, installment_group_id, needs_review, raw_merchant)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'credit', ?, ?, ?, ?, ?, ?, ?)`,
+            ).bind(
+              user.id,
+              categoryId,
+              instAmount,
+              finalTitle,
+              finalDescription,
+              instDate,
+              instRefMonth,
+              instCard.account_id,
+              instCard.id,
+              i,
+              parsed.installments,
+              groupId,
+              i === 1 ? 1 : 0,
+              rawMerchant.slice(0, 120),
+            ),
+          );
+        }
+        await c.env.DB.batch(statements);
+
+        await c.env.DB.prepare(
+          `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary)
+           VALUES (?, ?, ?, ?, 'expense_installments', 'processed', ?)`,
+        )
+          .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, `${notificationMsg} (${parsed.installments}x)`)
+          .run();
+
+        await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE_PARCELADO', `Despesa parcelada (${parsed.installments}x): ${finalTitle}`, user.id);
+
+        return c.json(
+          {
+            ok: true,
+            action: 'expense_installment_created',
+            notification_message: `${notificationMsg} (${parsed.installments}x)`,
+            data: {
+              title: finalTitle,
+              installments: parsed.installments,
+              total_amount_formatted: formattedAmount,
+              first_installment_formatted: `R$ ${((baseInstallment + remainder) / 100).toFixed(2).replace('.', ',')}`,
+              category: resolved.categoryName,
+              spent_on: today,
+            },
+          },
+          201,
         );
       }
-      await c.env.DB.batch(statements);
+    }
 
+    if (parsed.type === 'inflow') {
+      const existingInflow = await c.env.DB.prepare(
+        `SELECT id FROM inflows
+         WHERE user_id = ? AND amount_cents = ? AND description = ? AND created_at > datetime('now', '-2 minutes')`,
+      )
+        .bind(user.id, parsed.amount_cents, parsed.description)
+        .first<{ id: number }>();
+
+      if (existingInflow) {
+        await c.env.DB.prepare(
+          `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary)
+           VALUES (?, ?, ?, ?, 'duplicate', 'duplicate', 'Ignorado por anti-duplicação (mesma entrada nos últimos 2 min)')`,
+        )
+          .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash)
+          .run();
+
+        return c.json({
+          ok: true,
+          action: 'ignored_duplicate',
+          message: 'Entrada já registrada recentemente (anti-duplicação)',
+          inflow_id: existingInflow.id,
+        });
+      }
+
+      const inflowMonth = today.slice(0, 7);
+
+      const existingBalance = await c.env.DB.prepare(
+        `SELECT id, initial_cents FROM account_balances WHERE user_id = ? AND account_id = 'nubank' AND month = ?`,
+      )
+        .bind(user.id, inflowMonth)
+        .first<{ id: number; initial_cents: number }>();
+
+      let balanceStmt: D1PreparedStatement;
+      if (existingBalance) {
+        balanceStmt = c.env.DB.prepare(
+          `UPDATE account_balances SET initial_cents = initial_cents + ? WHERE id = ? AND user_id = ?`,
+        ).bind(parsed.amount_cents, existingBalance.id, user.id);
+      } else {
+        balanceStmt = await buildNewMonthBalanceInsert(c.env.DB, user.id, 'nubank', inflowMonth, parsed.amount_cents);
+      }
+
+      const [insertRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
+           VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
+        ).bind(user.id, parsed.amount_cents, parsed.description, today),
+        balanceStmt,
+      ]);
+
+      const id = (insertRes.results[0] as { id: number }).id;
+
+      const inflowSummary = `Entrada recebida: R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')} (${parsed.title})`;
       await c.env.DB.prepare(
         `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary)
-         VALUES (?, ?, ?, ?, 'expense_installments', 'processed', ?)`,
+         VALUES (?, ?, ?, ?, 'inflow', 'processed', ?)`,
       )
-        .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, `${notificationMsg} (${parsed.installments}x)`)
+        .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, inflowSummary)
         .run();
 
-      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE_PARCELADO', `Despesa parcelada (${parsed.installments}x): ${finalTitle}`, user.id);
+      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_INFLOW', `Entrada automática: R$ ${(parsed.amount_cents / 100).toFixed(2)}`, user.id);
 
       return c.json(
         {
           ok: true,
-          action: 'expense_installment_created',
-          notification_message: `${notificationMsg} (${parsed.installments}x)`,
+          action: 'inflow_created',
+          notification_message: inflowSummary,
           data: {
-            title: finalTitle,
-            installments: parsed.installments,
-            total_amount_formatted: formattedAmount,
-            first_installment_formatted: `R$ ${((baseInstallment + remainder) / 100).toFixed(2).replace('.', ',')}`,
-            category: resolved.categoryName,
-            spent_on: today,
+            id,
+            amount_cents: parsed.amount_cents,
+            amount_formatted: `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`,
+            description: parsed.description,
+            received_on: today,
           },
         },
         201,
       );
     }
-  }
 
-  if (parsed.type === 'inflow') {
-    const existingInflow = await c.env.DB.prepare(
-      `SELECT id FROM inflows
-       WHERE user_id = ? AND amount_cents = ? AND description = ? AND created_at > datetime('now', '-2 minutes')`,
-    )
-      .bind(user.id, parsed.amount_cents, parsed.description)
-      .first<{ id: number }>();
-
-    if (existingInflow) {
-      return c.json({
-        ok: true,
-        action: 'ignored_duplicate',
-        message: 'Entrada já registrada recentemente (anti-duplicação)',
-        inflow_id: existingInflow.id,
-      });
-    }
-
-    const inflowMonth = today.slice(0, 7);
-
-    const existingBalance = await c.env.DB.prepare(
-      `SELECT id, initial_cents FROM account_balances WHERE user_id = ? AND account_id = 'nubank' AND month = ?`,
-    )
-      .bind(user.id, inflowMonth)
-      .first<{ id: number; initial_cents: number }>();
-
-    let balanceStmt: D1PreparedStatement;
-    if (existingBalance) {
-      balanceStmt = c.env.DB.prepare(
-        `UPDATE account_balances SET initial_cents = initial_cents + ? WHERE id = ? AND user_id = ?`,
-      ).bind(parsed.amount_cents, existingBalance.id, user.id);
-    } else {
-      balanceStmt = await buildNewMonthBalanceInsert(c.env.DB, user.id, 'nubank', inflowMonth, parsed.amount_cents);
-    }
-
-    const [insertRes] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
-         VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
-      ).bind(user.id, parsed.amount_cents, parsed.description, today),
-      balanceStmt,
-    ]);
-
-    const id = (insertRes.results[0] as { id: number }).id;
-
-    const inflowSummary = `Entrada recebida: R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')} (${parsed.title})`;
+    return c.json({ ok: false, message: 'Tipo não processável' }, 400);
+  } catch (err) {
+    const errMsg = (err instanceof Error ? err.message : String(err)).slice(0, 220);
+    console.error('[Webhook Processing Error]', err);
     await c.env.DB.prepare(
       `INSERT INTO webhook_logs (user_id, title, body, dedup_hash, parsed_type, status, result_summary)
-       VALUES (?, ?, ?, ?, 'inflow', 'processed', ?)`,
+       VALUES (?, ?, ?, ?, ?, 'error', ?)`,
     )
-      .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, inflowSummary)
-      .run();
+      .bind(
+        user.id,
+        title.slice(0, 150),
+        text.slice(0, 300),
+        dedupHash,
+        parsed.type,
+        `Erro ao processar: ${errMsg}`.slice(0, 240),
+      )
+      .run()
+      .catch(() => {});
 
-    await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_INFLOW', `Entrada automática: R$ ${(parsed.amount_cents / 100).toFixed(2)}`, user.id);
-
-    return c.json(
-      {
-        ok: true,
-        action: 'inflow_created',
-        notification_message: inflowSummary,
-        data: {
-          id,
-          amount_cents: parsed.amount_cents,
-          amount_formatted: `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`,
-          description: parsed.description,
-          received_on: today,
-        },
-      },
-      201,
+    await logSecurityEvent(
+      c.env.DB,
+      c,
+      'WEBHOOK_ERROR',
+      `Falha ao processar webhook (${title || 'sem título'}): ${errMsg}`,
+      user.id,
     );
-  }
 
-  return c.json({ ok: false, message: 'Tipo não processável' }, 400);
+    return c.json({ ok: false, error: 'Erro interno ao processar notificação do webhook' }, 500);
+  }
 });

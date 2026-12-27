@@ -305,6 +305,7 @@ expensesRoutes.get('/expenses/range', async (c) => {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(startMonth) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(endMonth)) {
     bad('Período inválido (use YYYY-MM)');
   }
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const { results } = await c.env.DB.prepare(
     `${EXPENSE_SELECT} WHERE e.user_id = ?
        AND COALESCE(e.reference_month, substr(e.spent_on, 1, 7)) >= ?
@@ -319,7 +320,7 @@ expensesRoutes.get('/expenses/range', async (c) => {
 // Helpers assertCategory e resolveUserAccountSlug importados de ./lib/http
 
 expensesRoutes.post('/expenses', async (c) => {
-  await ensureCreditCardTables(c.env.DB);
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const data = await body(c);
   const uid = c.get('userId');
   const categoryId = cents(data.category_id, 'categoria', { min: 1 })!;
@@ -449,7 +450,7 @@ expensesRoutes.post('/expenses/batch-delete', async (c) => {
 });
 
 expensesRoutes.put('/expenses/:id', async (c) => {
-  await ensureCreditCardTables(c.env.DB);
+  await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
   const id = idParam(c.req.param('id'));
   const data = await body(c);
   const uid = c.get('userId');

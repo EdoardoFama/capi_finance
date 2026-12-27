@@ -16,6 +16,7 @@ import {
   ensureMonthlyBudgetTables,
   ensureUserCreditCards,
   ensureUserHasInvestmentCategory,
+  ensureWebhookRulesTables,
   idParam,
   str,
   validHexColor,
@@ -29,9 +30,10 @@ dashboardRoutes.get('/dashboard', async (c) => {
   const [start, end] = monthRange(month);
   const uid = c.get('userId');
 
-  const [, , creditCards] = await Promise.all([
+  const [, , , creditCards] = await Promise.all([
     ensureMonthlyBudgetTables(c.env.DB),
     ensureInvestmentTables(c.env.DB),
+    ensureWebhookRulesTables(c.env.DB),
     ensureUserCreditCards(c.env.DB, uid),
   ]);
 

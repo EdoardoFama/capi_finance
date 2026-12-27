@@ -540,6 +540,8 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
                             ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                             : log.status === 'duplicate'
                             ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : log.status === 'error'
+                            ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
                             : 'bg-zinc-800 text-zinc-400 border-white/10'
                         }`}
                       >
@@ -547,6 +549,8 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
                           ? '✓ Processado'
                           : log.status === 'duplicate'
                           ? '🛡️ Idempotência (Duplicado)'
+                          : log.status === 'error'
+                          ? '✕ Erro'
                           : 'Ignorado'}
                       </span>
                       <span className="text-[10px] text-zinc-500 tabular-nums">{log.created_at}</span>
@@ -555,8 +559,12 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
                     <p className="font-bold text-zinc-200">{log.title || '(Sem título)'}</p>
                     <p className="text-[11px] text-zinc-400 break-words">{log.body}</p>
 
-                    <div className="flex items-center justify-between pt-1.5 border-t border-white/[0.05]">
-                      <span className="text-[11px] text-emerald-400/90 font-medium truncate">
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.05]">
+                      <span
+                        className={`text-[11px] font-medium truncate ${
+                          log.status === 'error' ? 'text-rose-400' : 'text-emerald-400/90'
+                        }`}
+                      >
                         {log.result_summary}
                       </span>
                       <button

@@ -271,7 +271,10 @@ creditCardRoutes.get('/credit-card/invoice', async (c) => {
   monthRange(monthParam);
   const month = monthParam!;
 
-  const cards = await ensureUserCreditCards(c.env.DB, uid);
+  const [cards] = await Promise.all([
+    ensureUserCreditCards(c.env.DB, uid),
+    ensureWebhookRulesTables(c.env.DB),
+  ]);
   const cardIdParam = c.req.query('card_id');
   const selectedCard = await resolveUserCreditCard(c.env.DB, uid, cardIdParam);
 

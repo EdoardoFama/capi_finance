@@ -170,47 +170,86 @@ export async function ensureMonthlyBudgetTables(db: D1Database) {
   monthlyBudgetTablesEnsured = true;
 }
 
+function isSchemaAlreadyAppliedError(err: unknown): boolean {
+  const msg = String(err ?? '').toLowerCase();
+  return msg.includes('duplicate column') || msg.includes('already exists');
+}
+
+async function runSchemaStep(
+  fn: () => Promise<unknown>,
+  label: string,
+): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    if (isSchemaAlreadyAppliedError(err)) return true;
+    console.error(`[Schema Ensure Failed: ${label}]`, err);
+    return false;
+  }
+}
+
 let webhookRulesTablesEnsured = false;
 
-// Helper para assegurar tabela de regras de webhook e colunas de revisão em expenses (1x por instância)
+// Helper para assegurar tabela de regras de webhook, logs e colunas de revisão em expenses (1x por instância)
 export async function ensureWebhookRulesTables(db: D1Database) {
   if (webhookRulesTablesEnsured) return;
-  try {
-    await db.batch([
-      db.prepare(`CREATE TABLE IF NOT EXISTS webhook_rules (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        pattern TEXT NOT NULL,
-        target_title TEXT NOT NULL,
-        category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
-        default_description TEXT NOT NULL DEFAULT '',
-        match_count INTEGER NOT NULL DEFAULT 0,
-        is_auto INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE (user_id, pattern)
-      )`),
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhook_rules_user ON webhook_rules(user_id)`),
-    ]);
-  } catch {
-    // Tabela já existe
-  }
-  try {
-    await db.prepare(`ALTER TABLE expenses ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0`).run();
-  } catch {
-    // Coluna já existe
-  }
-  try {
-    await db.prepare(`ALTER TABLE expenses ADD COLUMN raw_merchant TEXT NOT NULL DEFAULT ''`).run();
-  } catch {
-    // Coluna já existe
-  }
-  try {
-    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_review ON expenses(user_id, needs_review)`).run();
-  } catch {
-    // Índice já existe
-  }
-  webhookRulesTablesEnsured = true;
+  let allOk = true;
+  allOk =
+    (await runSchemaStep(
+      () =>
+        db.batch([
+          db.prepare(`CREATE TABLE IF NOT EXISTS webhook_logs (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title          TEXT NOT NULL DEFAULT '',
+            body           TEXT NOT NULL DEFAULT '',
+            dedup_hash     TEXT NOT NULL DEFAULT '',
+            parsed_type    TEXT NOT NULL DEFAULT '',
+            status         TEXT NOT NULL DEFAULT 'processed',
+            result_summary TEXT NOT NULL DEFAULT '',
+            expense_id     INTEGER,
+            created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+          )`),
+          db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhook_logs_user ON webhook_logs(user_id, created_at DESC)`),
+          db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhook_logs_dedup ON webhook_logs(user_id, dedup_hash, created_at)`),
+          db.prepare(`CREATE TABLE IF NOT EXISTS webhook_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            pattern TEXT NOT NULL,
+            target_title TEXT NOT NULL,
+            category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+            default_description TEXT NOT NULL DEFAULT '',
+            match_count INTEGER NOT NULL DEFAULT 0,
+            is_auto INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (user_id, pattern)
+          )`),
+          db.prepare(`CREATE INDEX IF NOT EXISTS idx_webhook_rules_user ON webhook_rules(user_id)`),
+        ]),
+      'webhook_tables',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`ALTER TABLE expenses ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0`).run(),
+      'expenses.needs_review',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`ALTER TABLE expenses ADD COLUMN raw_merchant TEXT NOT NULL DEFAULT ''`).run(),
+      'expenses.raw_merchant',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_review ON expenses(user_id, needs_review)`).run(),
+      'idx_expenses_review',
+    )) && allOk;
+
+  if (allOk) webhookRulesTablesEnsured = true;
 }
 
 export type CreditCardRow = {
@@ -230,73 +269,83 @@ let creditCardTablesEnsured = false;
 // Helper para assegurar tabelas/colunas de múltiplos cartões de crédito (executado 1x por instância)
 export async function ensureCreditCardTables(db: D1Database) {
   if (creditCardTablesEnsured) return;
-  try {
-    await db.batch([
-      db.prepare(`CREATE TABLE IF NOT EXISTS credit_cards (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        name TEXT NOT NULL,
-        color TEXT NOT NULL DEFAULT '#820ad1',
-        account_id TEXT NOT NULL DEFAULT 'nubank',
-        closing_day INTEGER NOT NULL DEFAULT 21,
-        due_day INTEGER NOT NULL DEFAULT 27,
-        limit_cents INTEGER NOT NULL DEFAULT 0,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-      )`),
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_credit_cards_user ON credit_cards(user_id)`),
-      db.prepare(`CREATE TABLE IF NOT EXISTS card_invoices (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        credit_card_id INTEGER NOT NULL REFERENCES credit_cards(id) ON DELETE CASCADE,
-        month TEXT NOT NULL,
-        is_paid INTEGER NOT NULL DEFAULT 0,
-        paid_at TEXT,
-        paid_amount_cents INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        UNIQUE (user_id, credit_card_id, month)
-      )`),
-      db.prepare(`CREATE INDEX IF NOT EXISTS idx_card_invoices_user_card_month ON card_invoices(user_id, credit_card_id, month)`),
-    ]);
-  } catch {
-    // Tabelas já existem
-  }
-  try {
-    await db.prepare(`ALTER TABLE expenses ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL`).run();
-  } catch {
-    // Coluna já existe
-  }
-  try {
-    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_credit_card ON expenses(user_id, credit_card_id)`).run();
-  } catch {
-    // Índice já existe
-  }
-  try {
-    await db.prepare(`ALTER TABLE credit_card_payments ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL`).run();
-  } catch {
-    // Coluna já existe
-  }
-  try {
-    await db.prepare(`ALTER TABLE credit_card_payments ADD COLUMN card_name TEXT NOT NULL DEFAULT ''`).run();
-  } catch {
-    // Coluna já existe
-  }
-  try {
-    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_cc_payments_user_card_month ON credit_card_payments(user_id, credit_card_id, invoice_month)`).run();
-  } catch {
-    // Índice já existe
-  }
-  try {
-    await db.prepare(`ALTER TABLE expenses ADD COLUMN invoice_month TEXT`).run();
-  } catch {
-    // Coluna já existe
-  }
-  try {
-    await db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_invoice_month ON expenses(user_id, credit_card_id, invoice_month)`).run();
-  } catch {
-    // Índice já existe
-  }
-  creditCardTablesEnsured = true;
+  let allOk = true;
+  allOk =
+    (await runSchemaStep(
+      () =>
+        db.batch([
+          db.prepare(`CREATE TABLE IF NOT EXISTS credit_cards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#820ad1',
+            account_id TEXT NOT NULL DEFAULT 'nubank',
+            closing_day INTEGER NOT NULL DEFAULT 21,
+            due_day INTEGER NOT NULL DEFAULT 27,
+            limit_cents INTEGER NOT NULL DEFAULT 0,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+          )`),
+          db.prepare(`CREATE INDEX IF NOT EXISTS idx_credit_cards_user ON credit_cards(user_id)`),
+          db.prepare(`CREATE TABLE IF NOT EXISTS card_invoices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            credit_card_id INTEGER NOT NULL REFERENCES credit_cards(id) ON DELETE CASCADE,
+            month TEXT NOT NULL,
+            is_paid INTEGER NOT NULL DEFAULT 0,
+            paid_at TEXT,
+            paid_amount_cents INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE (user_id, credit_card_id, month)
+          )`),
+          db.prepare(`CREATE INDEX IF NOT EXISTS idx_card_invoices_user_card_month ON card_invoices(user_id, credit_card_id, month)`),
+        ]),
+      'credit_card_tables',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`ALTER TABLE expenses ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL`).run(),
+      'expenses.credit_card_id',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_credit_card ON expenses(user_id, credit_card_id)`).run(),
+      'idx_expenses_credit_card',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`ALTER TABLE credit_card_payments ADD COLUMN credit_card_id INTEGER REFERENCES credit_cards(id) ON DELETE SET NULL`).run(),
+      'credit_card_payments.credit_card_id',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`ALTER TABLE credit_card_payments ADD COLUMN card_name TEXT NOT NULL DEFAULT ''`).run(),
+      'credit_card_payments.card_name',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`CREATE INDEX IF NOT EXISTS idx_cc_payments_user_card_month ON credit_card_payments(user_id, credit_card_id, invoice_month)`).run(),
+      'idx_cc_payments_user_card_month',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`ALTER TABLE expenses ADD COLUMN invoice_month TEXT`).run(),
+      'expenses.invoice_month',
+    )) && allOk;
+
+  allOk =
+    (await runSchemaStep(
+      () => db.prepare(`CREATE INDEX IF NOT EXISTS idx_expenses_invoice_month ON expenses(user_id, credit_card_id, invoice_month)`).run(),
+      'idx_expenses_invoice_month',
+    )) && allOk;
+
+  if (allOk) creditCardTablesEnsured = true;
 }
 
 const backfilledCreditCardUsers = new Set<number>();

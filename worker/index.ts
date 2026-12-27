@@ -55,8 +55,9 @@ app.use('*', async (c, next) => {
 
   // 2. Validação do tamanho do payload pelo Content-Length
   const contentLength = Number(c.req.header('Content-Length') || 0);
-  if (contentLength > MAX_PAYLOAD_BYTES) {
-    bad('Payload excede o limite de segurança permitido (32 KB)', 413);
+  const maxBytes = c.req.path === '/api/credit-card/import-invoice' ? 131_072 : MAX_PAYLOAD_BYTES;
+  if (contentLength > maxBytes) {
+    bad(`Payload excede o limite de segurança permitido (${Math.round(maxBytes / 1024)} KB)`, 413);
   }
 
   // 3. Proteção CSRF e verificação estrita de Origin / Referer

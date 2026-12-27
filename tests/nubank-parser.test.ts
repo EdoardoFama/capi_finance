@@ -5,6 +5,7 @@ import {
   parseNubankNotification,
   resolveCategoryHint,
 } from '../worker/nubank-parser';
+import { parseWebhookPayload } from '../worker/domain/webhookPayload';
 
 describe('parseBrlCents', () => {
   it('converte valores em formato brasileiro e decimal para centavos', () => {
@@ -62,6 +63,19 @@ describe('parseNubankNotification', () => {
     expect(res.amount_cents).toBe(3500);
     expect(res.payment_method).toBe('debit');
     expect(res.category_hint).toBe('GASOLINA');
+  });
+
+  it('identifica compra no débito no formato curto do Android (sem "aprovada" no corpo)', () => {
+    const res = parseNubankNotification(
+      'Compra no débito aprovada',
+      'Compra de R$ 101,60 em BURGER KING',
+    );
+    expect(res.type).toBe('expense');
+    expect(res.amount_cents).toBe(10160);
+    expect(res.payment_method).toBe('debit');
+    expect(res.installments).toBe(1);
+    expect(res.title).toBe('BURGER KING');
+    expect(res.category_hint).toBe('LANCHE/ETC');
   });
 
   it('identifica Pix enviado como despesa', () => {
@@ -125,5 +139,51 @@ describe('parseNubankNotification', () => {
     expect(resolveCategoryHint('Uber Trip')).toBe('CARRO');
     expect(resolveCategoryHint('Steam Games')).toBe('JOGOS');
     expect(resolveCategoryHint('Loja Desconhecida XYZ')).toBe('OUTROS');
+  });
+});
+
+describe('parseWebhookPayload', () => {
+  it('faz parse de JSON válido padrão do MacroDroid', () => {
+    const res = parseWebhookPayload(
+      JSON.stringify({
+        title: 'Compra no débito aprovada',
+        text: 'Compra de R$ 101,60 em BURGER KING',
+      }),
+      'application/json',
+    );
+    expect(res.title).toBe('Compra no débito aprovada');
+    expect(res.text).toBe('Compra de R$ 101,60 em BURGER KING');
+  });
+
+  it('recupera JSON do MacroDroid com quebra de linha literal dentro da string', () => {
+    const raw = '{\n  "title": "Compra no débito aprovada",\n  "text": "Compra de R$ 101,60\nem BURGER KING"\n}';
+    const res = parseWebhookPayload(raw, 'application/json');
+    expect(res.title).toBe('Compra no débito aprovada');
+    expect(res.text).toContain('R$ 101,60');
+    expect(res.text).toContain('BURGER KING');
+  });
+
+  it('recupera JSON do MacroDroid com aspas duplas não escapadas no nome do estabelecimento', () => {
+    const raw = '{"title": "Compra aprovada", "text": "Compra de R$ 45,00 em BAR "DO ZÉ" no crédito"}';
+    const res = parseWebhookPayload(raw, 'application/json');
+    expect(res.title).toBe('Compra aprovada');
+    expect(res.text).toContain('R$ 45,00');
+    expect(res.text).toContain('BAR "DO ZÉ"');
+  });
+
+  it('aceita payload form-urlencoded e fallback via query string', () => {
+    const form = parseWebhookPayload(
+      'title=Compra+no+d%C3%A9bito+aprovada&text=Compra+de+R%24+50%2C00+em+PADARIA',
+      'application/x-www-form-urlencoded',
+    );
+    expect(form.title).toBe('Compra no débito aprovada');
+    expect(form.text).toBe('Compra de R$ 50,00 em PADARIA');
+
+    const queryOnly = parseWebhookPayload('', '', {
+      title: 'Compra aprovada',
+      text: 'Compra de R$ 20,00 em MERCADO',
+    });
+    expect(queryOnly.title).toBe('Compra aprovada');
+    expect(queryOnly.text).toBe('Compra de R$ 20,00 em MERCADO');
   });
 });
