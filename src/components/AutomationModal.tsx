@@ -26,6 +26,9 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
   const confirm = useConfirm();
   const toast = useToast();
   const [tab, setTab] = useState<'setup' | 'rules' | 'logs'>('setup');
+  const [platform, setPlatform] = useState<'android' | 'ios'>(() =>
+    typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'ios' : 'android',
+  );
   const [data, setData] = useState<WebhookTokenResponse | null>(null);
   const [logs, setLogs] = useState<WebhookLog[]>([]);
   const [rules, setRules] = useState<WebhookRule[]>([]);
@@ -81,22 +84,40 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
 
   if (!isOpen) return null;
 
+  const activeWebhookUrl =
+    platform === 'ios'
+      ? data?.apple_pay_webhook_url || data?.webhook_url || ''
+      : data?.webhook_url || '';
+
   async function handleCopy() {
-    if (!data?.webhook_url) return;
-    await navigator.clipboard.writeText(data.webhook_url);
+    if (!activeWebhookUrl) return;
+    await navigator.clipboard.writeText(activeWebhookUrl);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   }
 
   async function handleCopyPayload() {
-    const jsonTemplate = JSON.stringify(
-      {
-        title: '[not_title]',
-        text: '[notification]',
-      },
-      null,
-      2,
-    );
+    const jsonTemplate =
+      platform === 'ios'
+        ? JSON.stringify(
+            {
+              merchant: 'BURGER KING',
+              amount: '49,90',
+              card: 'Bradesco',
+              payment_method: 'credit',
+              date: '2026-12-27',
+            },
+            null,
+            2,
+          )
+        : JSON.stringify(
+            {
+              title: '[not_title]',
+              text: '[notification]',
+            },
+            null,
+            2,
+          );
     await navigator.clipboard.writeText(jsonTemplate);
     setCopiedPayload(true);
     setTimeout(() => setCopiedPayload(false), 2500);
@@ -126,11 +147,11 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
   }
 
   async function handleTest() {
-    if (!data?.webhook_url) return;
+    if (!activeWebhookUrl) return;
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await fetch(data.webhook_url, {
+      const res = await fetch(activeWebhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ test: true }),
@@ -404,10 +425,40 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
           </div>
         ) : tab === 'setup' ? (
           <div className="mt-5 space-y-5">
+            {/* Seletor de Plataforma */}
+            <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-zinc-900/70 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setPlatform('android')}
+                className={`rounded-lg py-1.5 font-bold transition ${
+                  platform === 'android'
+                    ? 'bg-emerald-500 text-black shadow'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                🤖 Android (MacroDroid)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlatform('ios')}
+                className={`rounded-lg py-1.5 font-bold transition ${
+                  platform === 'ios'
+                    ? 'bg-white text-black shadow'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                🍎 iPhone (Apple Pay)
+              </button>
+            </div>
+
             {/* Webhook URL Box */}
             <div className="rounded-2xl border border-white/10 bg-zinc-900/60 p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-300">Sua URL de Webhook Exclusiva:</span>
+                <span className="text-xs font-semibold text-zinc-300">
+                  {platform === 'ios'
+                    ? 'Sua URL de Webhook para Apple Pay (iPhone):'
+                    : 'Sua URL de Webhook Exclusiva:'}
+                </span>
                 <button
                   onClick={handleRegenerate}
                   disabled={loading}
@@ -421,12 +472,12 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
                 <input
                   type="text"
                   readOnly
-                  value={loading ? 'Carregando token...' : data?.webhook_url || ''}
+                  value={loading ? 'Carregando token...' : activeWebhookUrl}
                   className="flex-1 rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-xs font-mono text-zinc-300 focus:outline-none"
                 />
                 <button
                   onClick={handleCopy}
-                  disabled={loading || !data?.webhook_url}
+                  disabled={loading || !activeWebhookUrl}
                   className={`shrink-0 rounded-xl px-3 py-2 text-xs font-bold transition flex items-center gap-1.5 ${
                     copied
                       ? 'bg-emerald-500 text-black'
@@ -440,7 +491,7 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
               <div className="flex items-center justify-between pt-1">
                 <button
                   onClick={handleTest}
-                  disabled={testing || !data?.webhook_url}
+                  disabled={testing || !activeWebhookUrl}
                   className="text-xs font-semibold text-purple-400 hover:text-purple-300 transition flex items-center gap-1.5"
                 >
                   {testing ? 'Testando conexão...' : '⚡ Testar Conexão com Endpoint'}
@@ -466,9 +517,9 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
                 </p>
               </div>
               <div className="rounded-xl border border-amber-500/20 bg-amber-950/20 p-2.5">
-                <p className="font-bold text-amber-300">🔄 Filtro Mesma Titularidade</p>
+                <p className="font-bold text-amber-300">💳 Detecção de Cartão</p>
                 <p className="text-zinc-400 mt-0.5">
-                  Ignora transferências entre suas próprias contas para não inflar gastos ou receitas.
+                  No Apple Pay, vincula automaticamente o gasto ao cartão certo (Bradesco, Nubank, Mercado Pago).
                 </p>
               </div>
               <div className="rounded-xl border border-purple-500/20 bg-purple-950/20 p-2.5">
@@ -480,30 +531,70 @@ export default function AutomationModal({ isOpen, onClose }: Props) {
             </div>
 
             {/* Passo a Passo */}
-            <div className="space-y-2.5 text-xs text-zinc-300">
-              <div className="flex items-start gap-3 rounded-xl border border-white/5 bg-zinc-900/40 p-3">
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-purple-500/20 text-purple-300 font-bold text-[11px]">
-                  1
-                </span>
-                <div className="w-full">
-                  <div className="flex items-center justify-between">
-                    <p className="font-semibold text-white">Corpo JSON no MacroDroid (POST):</p>
-                    <button
-                      onClick={handleCopyPayload}
-                      className="text-[10px] text-purple-400 hover:text-purple-300 underline font-semibold"
-                    >
-                      {copiedPayload ? '✓ Copiado!' : 'Copiar JSON'}
-                    </button>
-                  </div>
-                  <pre className="mt-1.5 rounded-lg bg-black p-2 font-mono text-[10px] text-emerald-300">
+            {platform === 'android' ? (
+              <div className="space-y-2.5 text-xs text-zinc-300">
+                <div className="flex items-start gap-3 rounded-xl border border-white/5 bg-zinc-900/40 p-3">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-purple-500/20 text-purple-300 font-bold text-[11px]">
+                    1
+                  </span>
+                  <div className="w-full">
+                    <div className="flex items-center justify-between">
+                      <p className="font-semibold text-white">Corpo JSON no MacroDroid (POST):</p>
+                      <button
+                        onClick={handleCopyPayload}
+                        className="text-[10px] text-purple-400 hover:text-purple-300 underline font-semibold"
+                      >
+                        {copiedPayload ? '✓ Copiado!' : 'Copiar JSON'}
+                      </button>
+                    </div>
+                    <pre className="mt-1.5 rounded-lg bg-black p-2 font-mono text-[10px] text-emerald-300">
 {`{
   "title": "[not_title]",
   "text": "[notification]"
 }`}
-                  </pre>
+                    </pre>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="space-y-2.5 text-xs text-zinc-300">
+                <div className="flex items-start gap-3 rounded-xl border border-white/5 bg-zinc-900/40 p-3">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/15 text-white font-bold text-[11px]">
+                    1
+                  </span>
+                  <div className="space-y-1">
+                    <p className="font-semibold text-white">Criar Automação de Transação no app Atalhos:</p>
+                    <p className="text-[11px] text-zinc-400">
+                      Abra <strong>Atalhos → Automação → + → Transação</strong>, escolha o cartão da Carteira (ex: Bradesco), marque <strong>Executar Imediatamente</strong> e crie uma automação em branco com apenas a ação <strong>Obter conteúdo de URL</strong>.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-3 rounded-xl border border-white/5 bg-zinc-900/40 p-3">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/15 text-white font-bold text-[11px]">
+                    2
+                  </span>
+                  <div className="w-full space-y-2">
+                    <div className="flex items-center justify-between">
+                      <p className="font-semibold text-white">Campos JSON (Método POST • Corpo JSON):</p>
+                      <button
+                        onClick={handleCopyPayload}
+                        className="text-[10px] text-purple-400 hover:text-purple-300 underline font-semibold"
+                      >
+                        {copiedPayload ? '✓ Copiado!' : 'Copiar Exemplo'}
+                      </button>
+                    </div>
+                    <div className="rounded-lg bg-black/80 p-2.5 font-mono text-[10px] space-y-1 text-zinc-300">
+                      <div><span className="text-emerald-400">merchant</span> → Entrada do Atalho (<span className="text-amber-300">Comerciante</span>)</div>
+                      <div><span className="text-emerald-400">amount</span> → Entrada do Atalho (<span className="text-amber-300">Valor</span>)</div>
+                      <div><span className="text-emerald-400">card</span> → Entrada do Atalho (<span className="text-amber-300">Cartão ou Passe</span>)</div>
+                      <div><span className="text-emerald-400">payment_method</span> → <span className="text-cyan-300">credit</span> (ou <span className="text-cyan-300">debit</span>)</div>
+                      <div><span className="text-emerald-400">date</span> → <span className="text-amber-300">Data Atual</span> (opcional)</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="mt-4 space-y-3">

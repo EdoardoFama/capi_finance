@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppEnv } from '../types';
 import { randomToken, sha256 } from '../auth';
 import { checkRateLimit, getClientIp, logSecurityEvent } from '../security';
@@ -11,11 +11,17 @@ import {
 } from '../domain/webhookRules';
 import { parseWebhookPayload } from '../domain/webhookPayload';
 import {
+  matchAccountSlugByName,
+  matchCreditCardByName,
+  parseStructuredApplePayPayload,
+} from '../domain/applePayWebhook';
+import {
   assertCategory,
   bad,
   body,
   buildNewMonthBalanceInsert,
   ensureCreditCardTables,
+  ensureUserCreditCards,
   ensureWebhookRulesTables,
   idParam,
   resolveUserCreditCard,
@@ -262,8 +268,13 @@ webhooksRoutes.get('/user/webhook-token', async (c) => {
 
   const url = new URL(c.req.url);
   const webhookUrl = `${url.origin}/api/integrations/nubank?token=${token}`;
+  const applePayWebhookUrl = `${url.origin}/api/integrations/apple-pay?token=${token}`;
 
-  return c.json({ webhook_token: token, webhook_url: webhookUrl });
+  return c.json({
+    webhook_token: token,
+    webhook_url: webhookUrl,
+    apple_pay_webhook_url: applePayWebhookUrl,
+  });
 });
 
 webhooksRoutes.post('/user/webhook-token/regenerate', async (c) => {
@@ -277,8 +288,13 @@ webhooksRoutes.post('/user/webhook-token/regenerate', async (c) => {
 
   const url = new URL(c.req.url);
   const webhookUrl = `${url.origin}/api/integrations/nubank?token=${token}`;
+  const applePayWebhookUrl = `${url.origin}/api/integrations/apple-pay?token=${token}`;
 
-  return c.json({ webhook_token: token, webhook_url: webhookUrl });
+  return c.json({
+    webhook_token: token,
+    webhook_url: webhookUrl,
+    apple_pay_webhook_url: applePayWebhookUrl,
+  });
 });
 
 webhooksRoutes.get('/user/webhook-logs', async (c) => {
@@ -294,6 +310,45 @@ webhooksRoutes.get('/user/webhook-logs', async (c) => {
     .all();
   return c.json(results);
 });
+
+async function resolveWebhookCardAndAccount(
+  db: D1Database,
+  uid: number,
+  paymentMethod: 'credit' | 'debit' | 'pix',
+  rawCardId: unknown,
+  cardNameHint: string,
+  accountHint: string,
+) {
+  if (paymentMethod === 'credit') {
+    if (rawCardId !== undefined && rawCardId !== null && rawCardId !== '') {
+      const card = await resolveUserCreditCard(db, uid, rawCardId, 'nubank');
+      return { card, accountId: card.account_id };
+    }
+    if (cardNameHint) {
+      const cards = await ensureUserCreditCards(db, uid);
+      const matched = matchCreditCardByName(cards, cardNameHint);
+      if (matched) return { card: matched, accountId: matched.account_id };
+    }
+    const fallbackCard = await resolveUserCreditCard(db, uid, undefined, 'nubank');
+    return { card: fallbackCard, accountId: fallbackCard.account_id };
+  }
+
+  let accountId = 'nubank';
+  const lookupHint = accountHint || cardNameHint;
+  if (lookupHint) {
+    const { results } = await db
+      .prepare('SELECT slug, name FROM user_accounts WHERE user_id = ? ORDER BY sort_order, id')
+      .bind(uid)
+      .all<{ slug: string; name: string }>();
+    const matchedSlug = matchAccountSlugByName(results, lookupHint);
+    if (matchedSlug) {
+      accountId = matchedSlug;
+    } else if (results.length > 0 && !results.some((r) => r.slug === 'nubank')) {
+      accountId = results[0].slug;
+    }
+  }
+  return { card: null, accountId };
+}
 
 webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
   const uid = c.get('userId');
@@ -325,10 +380,16 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
     parsed.category_hint,
   );
 
-  const webhookCard =
-    parsed.payment_method === 'credit'
-      ? await resolveUserCreditCard(c.env.DB, uid, undefined, 'nubank')
-      : null;
+  const applePayCardMatch = log.title.match(/^Apple Pay\s*•\s*(.+)$/i);
+  const cardHint = applePayCardMatch ? applePayCardMatch[1].trim() : '';
+  const { card: webhookCard, accountId } = await resolveWebhookCardAndAccount(
+    c.env.DB,
+    uid,
+    parsed.payment_method,
+    undefined,
+    cardHint,
+    cardHint,
+  );
 
   const { id: expId } = (await c.env.DB.prepare(
     `INSERT INTO expenses (user_id, category_id, amount_cents, title, description, spent_on, payment_method, account_id, credit_card_id, installment_current, installment_total, needs_review, raw_merchant)
@@ -342,7 +403,7 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
       resolved.description,
       today,
       parsed.payment_method,
-      webhookCard?.account_id ?? 'nubank',
+      accountId,
       webhookCard?.id ?? null,
       rawMerchant.slice(0, 120),
     )
@@ -358,7 +419,7 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
   return c.json({ ok: true, expense_id: expId, summary });
 });
 
-webhooksRoutes.post('/integrations/nubank', async (c) => {
+async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 'apple_pay') {
   const ip = getClientIp(c);
 
   await checkRateLimit(c.env.DB, {
@@ -383,6 +444,12 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
     notification_text: c.req.query('notification_text'),
     message: c.req.query('message'),
     content: c.req.query('content'),
+    merchant: c.req.query('merchant'),
+    amount: c.req.query('amount'),
+    card: c.req.query('card'),
+    payment_method: c.req.query('payment_method'),
+    date: c.req.query('date'),
+    credit_card_id: c.req.query('credit_card_id'),
     token: c.req.query('token'),
     test: c.req.query('test'),
     ping: c.req.query('ping'),
@@ -421,11 +488,20 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
     ensureCreditCardTables(c.env.DB),
   ]);
 
-  const title = String(rawData.title || rawData.notification_title || rawData.header || '').trim();
-  const text = String(rawData.text || rawData.notification_text || rawData.message || rawData.content || '').trim();
   const today = getTodayBrasilia();
+  const structuredApplePay = parseStructuredApplePayPayload(rawData, channel === 'apple_pay');
 
-  const dedupHash = await sha256(`${user.id}:${title}:${text}:${today}`);
+  const title = structuredApplePay
+    ? structuredApplePay.logTitle
+    : String(rawData.title || rawData.notification_title || rawData.header || '').trim();
+  const text = structuredApplePay
+    ? structuredApplePay.logBody
+    : String(rawData.text || rawData.notification_text || rawData.message || rawData.content || '').trim();
+  const spentOn = structuredApplePay?.spentOn || today;
+  const cardNameHint = structuredApplePay?.cardName || String(rawData.card || rawData.card_name || rawData.cartao || '').trim();
+  const accountHint = structuredApplePay?.accountHint || String(rawData.account_id || rawData.account || cardNameHint || '').trim();
+
+  const dedupHash = await sha256(`${user.id}:${title}:${text}:${spentOn}`);
   const recentDupLog = await c.env.DB.prepare(
     `SELECT id, expense_id, result_summary FROM webhook_logs
      WHERE user_id = ? AND dedup_hash = ? AND status = 'processed' AND created_at > datetime('now', '-3 minutes')
@@ -450,24 +526,26 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
     });
   }
 
-  const parsed = parseNubankNotification(title, text);
+  const parsed = structuredApplePay ? structuredApplePay.parsed : parseNubankNotification(title, text);
 
   await logSecurityEvent(
     c.env.DB,
     c,
     'WEBHOOK_DEBUG',
-    `Recebido: title="${title}" | text="${text}" | parsed=${parsed.type} R$ ${(parsed.amount_cents / 100).toFixed(2)}`,
+    `Recebido (${channel}): title="${title}" | text="${text}" | parsed=${parsed.type} R$ ${(parsed.amount_cents / 100).toFixed(2)}`,
     user.id,
   );
 
-  if (typeof rawData.amount_cents === 'number' && rawData.amount_cents > 0) {
-    parsed.amount_cents = rawData.amount_cents;
-  }
-  if (typeof rawData.title === 'string' && rawData.title.trim() && parsed.title === 'Compra Nubank') {
-    parsed.title = cleanEstablishmentName(rawData.title.trim()) || 'Compra Nubank';
-  }
-  if (parsed.title) {
-    parsed.title = cleanEstablishmentName(parsed.title);
+  if (!structuredApplePay) {
+    if (typeof rawData.amount_cents === 'number' && rawData.amount_cents > 0) {
+      parsed.amount_cents = rawData.amount_cents;
+    }
+    if (typeof rawData.title === 'string' && rawData.title.trim() && parsed.title === 'Compra Nubank') {
+      parsed.title = cleanEstablishmentName(rawData.title.trim()) || 'Compra Nubank';
+    }
+    if (parsed.title) {
+      parsed.title = cleanEstablishmentName(parsed.title);
+    }
   }
 
   if (parsed.type === 'ignore' || parsed.amount_cents <= 0) {
@@ -521,7 +599,7 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
            VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
         )
-          .bind(user.id, parsed.amount_cents, `Estorno/Reembolso: ${parsed.title}`, today)
+          .bind(user.id, parsed.amount_cents, `Estorno/Reembolso: ${parsed.title}`, spentOn)
           .first<{ id: number }>())!;
 
         const summary = `Estorno creditado como entrada: R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
@@ -565,7 +643,7 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
         });
       }
 
-      const rawMerchant = parsed.title || 'Compra Nubank';
+      const rawMerchant = parsed.title || (structuredApplePay ? 'Compra Apple Pay' : 'Compra Nubank');
       const resolved = await resolveSmartWebhookFields(
         c.env.DB,
         user.id,
@@ -579,12 +657,18 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
       const finalTitle = resolved.title;
       const finalDescription = resolved.description;
       const formattedAmount = `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;
-      const notificationMsg = `Compra de ${formattedAmount} em ${finalTitle} lançada em ${resolved.categoryName}!`;
 
-      const webhookCard =
-        parsed.payment_method === 'credit'
-          ? await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank')
-          : null;
+      const { card: webhookCard, accountId } = await resolveWebhookCardAndAccount(
+        c.env.DB,
+        user.id,
+        parsed.payment_method,
+        rawData.credit_card_id,
+        cardNameHint,
+        accountHint,
+      );
+
+      const cardBadge = webhookCard ? ` [${webhookCard.name}]` : '';
+      const notificationMsg = `Compra de ${formattedAmount} em ${finalTitle}${cardBadge} lançada em ${resolved.categoryName}!`;
 
       if (parsed.installments <= 1) {
         const { id } = (await c.env.DB.prepare(
@@ -597,9 +681,9 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
             parsed.amount_cents,
             finalTitle,
             finalDescription,
-            today,
+            spentOn,
             parsed.payment_method,
-            webhookCard?.account_id ?? 'nubank',
+            accountId,
             webhookCard?.id ?? null,
             rawMerchant.slice(0, 120),
           )
@@ -612,7 +696,13 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, notificationMsg, id)
           .run();
 
-        await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE', `Despesa automática: ${finalTitle} (${formattedAmount})`, user.id);
+        await logSecurityEvent(
+          c.env.DB,
+          c,
+          structuredApplePay ? 'WEBHOOK_APPLE_PAY_EXPENSE' : 'WEBHOOK_NUBANK_EXPENSE',
+          `Despesa automática: ${finalTitle}${cardBadge} (${formattedAmount})`,
+          user.id,
+        );
 
         return c.json(
           {
@@ -629,7 +719,10 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
               matched_rule_id: resolved.matchedRuleId,
               learned_from_history: resolved.learnedFromHistory,
               payment_method: parsed.payment_method,
-              spent_on: today,
+              account_id: accountId,
+              credit_card_id: webhookCard?.id ?? null,
+              credit_card_name: webhookCard?.name ?? null,
+              spent_on: spentOn,
               needs_review: true,
             },
           },
@@ -639,15 +732,17 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
         const groupId = randomToken();
         const baseInstallment = Math.floor(parsed.amount_cents / parsed.installments);
         const remainder = parsed.amount_cents % parsed.installments;
-        const instCard = webhookCard ?? (await resolveUserCreditCard(c.env.DB, user.id, rawData.credit_card_id, 'nubank'));
+        const instCard =
+          webhookCard ??
+          (await resolveWebhookCardAndAccount(c.env.DB, user.id, 'credit', rawData.credit_card_id, cardNameHint, accountHint)).card!;
 
         const statements: D1PreparedStatement[] = [];
         for (let i = 1; i <= parsed.installments; i++) {
           const instAmount = i === 1 ? baseInstallment + remainder : baseInstallment;
           const { spent_on: instDate, reference_month: instRefMonth } = computeInstallmentEntry(
-            today,
+            spentOn,
             i,
-            today.slice(0, 7),
+            spentOn.slice(0, 7),
             instCard.closing_day,
           );
           statements.push(
@@ -681,7 +776,13 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
           .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, `${notificationMsg} (${parsed.installments}x)`)
           .run();
 
-        await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_EXPENSE_PARCELADO', `Despesa parcelada (${parsed.installments}x): ${finalTitle}`, user.id);
+        await logSecurityEvent(
+          c.env.DB,
+          c,
+          structuredApplePay ? 'WEBHOOK_APPLE_PAY_EXPENSE_PARCELADO' : 'WEBHOOK_NUBANK_EXPENSE_PARCELADO',
+          `Despesa parcelada (${parsed.installments}x): ${finalTitle}${cardBadge}`,
+          user.id,
+        );
 
         return c.json(
           {
@@ -694,7 +795,10 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
               total_amount_formatted: formattedAmount,
               first_installment_formatted: `R$ ${((baseInstallment + remainder) / 100).toFixed(2).replace('.', ',')}`,
               category: resolved.categoryName,
-              spent_on: today,
+              account_id: instCard.account_id,
+              credit_card_id: instCard.id,
+              credit_card_name: instCard.name,
+              spent_on: spentOn,
             },
           },
           201,
@@ -809,4 +913,7 @@ webhooksRoutes.post('/integrations/nubank', async (c) => {
 
     return c.json({ ok: false, error: 'Erro interno ao processar notificação do webhook' }, 500);
   }
-});
+}
+
+webhooksRoutes.post('/integrations/nubank', (c) => handleWebhookIntegration(c, 'nubank'));
+webhooksRoutes.post('/integrations/apple-pay', (c) => handleWebhookIntegration(c, 'apple_pay'));

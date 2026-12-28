@@ -397,6 +397,7 @@ export type RedeemResult = {
 export type WebhookTokenResponse = {
   webhook_token: string;
   webhook_url: string;
+  apple_pay_webhook_url?: string;
 };
 
 export type WebhookLog = {
