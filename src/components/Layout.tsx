@@ -747,15 +747,18 @@ export default function Layout() {
       <div className="flex-1 min-w-0 flex flex-col">
       {/* Header Superior Glassmorphic (Mobile & Tablet Portrait < 1024px) */}
       <header className="pt-safe sticky top-0 z-30 w-full border-b border-white/[0.07] bg-[#060609]/80 backdrop-blur-xl lg:hidden">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 gap-4 w-full">
-          {/* Logo & Marca (Nunca encolhe) */}
-          <Link to="/" className="flex items-center gap-2.5 group shrink-0">
-            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500/20 to-zinc-900 border border-emerald-500/30 p-1 shadow-inner transition group-hover:border-emerald-400/60">
-              <img src="/logo.png" alt="Capi Finance" className="h-7 w-7 object-contain" />
+        <div className="mx-auto flex h-14 sm:h-16 max-w-7xl items-center justify-between px-2.5 sm:px-6 gap-1.5 sm:gap-4 w-full">
+          {/* Logo & Marca */}
+          <Link to="/" className="flex items-center gap-1.5 sm:gap-2.5 group shrink-0 min-w-0">
+            <div className="relative flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500/20 to-zinc-900 border border-emerald-500/30 p-1 shadow-inner transition group-hover:border-emerald-400/60">
+              <img src="/logo.png" alt="Capi Finance" className="h-6 w-6 sm:h-7 sm:w-7 object-contain" />
             </div>
             <div className="flex flex-col whitespace-nowrap">
-              <span className="text-base font-extrabold tracking-tight text-white leading-tight">
-                Capi <span className="bg-gradient-to-r from-emerald-400 to-teal-300 bg-clip-text text-transparent">Finance</span>
+              <span className="text-sm sm:text-base font-extrabold tracking-tight text-white leading-tight">
+                Capi{' '}
+                <span className="hidden min-[430px]:inline bg-gradient-to-r from-emerald-400 to-teal-300 bg-clip-text text-transparent">
+                  Finance
+                </span>
               </span>
               <span className="text-[10px] font-medium text-zinc-400 tracking-wider uppercase leading-none hidden sm:inline mt-0.5">
                 Gestão Pessoal
@@ -803,10 +806,33 @@ export default function Layout() {
           </nav>
 
           {/* Ações Rápidas & Perfil */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            {/* Interruptor: Modo Simples vs Detalhado */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            {/* Mobile (< sm): Botão compacto de 1 toque para alternar Simples / Detalhado */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = isSimple ? 'detailed' : 'simple';
+                setViewMode(next);
+                toast(
+                  next === 'simple'
+                    ? '🌿 Modo Simples ativado! Visual limpo e direto.'
+                    : '📊 Modo Detalhado ativado! Visão completa com gráficos.',
+                );
+              }}
+              className={`sm:hidden flex h-8 items-center justify-center rounded-xl border px-2 text-[10px] font-extrabold transition active:scale-95 ${
+                isSimple
+                  ? 'border-emerald-400/50 bg-emerald-400 text-black shadow-sm shadow-emerald-500/30'
+                  : 'border-white/10 bg-zinc-900/80 text-zinc-200'
+              }`}
+              title="Alternar entre Modo Simples e Modo Detalhado"
+              aria-label="Alternar modo de visualização"
+            >
+              {isSimple ? 'Simples' : 'Det.'}
+            </button>
+
+            {/* Tablet/Desktop (>= sm): Interruptor Simples vs Detalhado */}
             <div
-              className="flex items-center rounded-xl border border-white/[0.1] bg-zinc-950/90 p-0.5 shadow-inner"
+              className="hidden sm:flex items-center rounded-xl border border-white/[0.1] bg-zinc-950/90 p-0.5 shadow-inner"
               role="group"
               aria-label="Modo de visualização"
             >
@@ -818,7 +844,7 @@ export default function Layout() {
                     toast('🌿 Modo Simples ativado! Visual limpo e direto.');
                   }
                 }}
-                className={`rounded-lg px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-extrabold transition-all ${
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-all ${
                   isSimple
                     ? 'bg-emerald-400 text-black shadow-sm shadow-emerald-500/30'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -835,7 +861,7 @@ export default function Layout() {
                     toast('📊 Modo Detalhado ativado! Visão completa com gráficos.');
                   }
                 }}
-                className={`rounded-lg px-2 sm:px-2.5 py-1 text-[10px] sm:text-[11px] font-extrabold transition-all ${
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-all ${
                   !isSimple
                     ? 'bg-zinc-800 text-white border border-white/10 shadow-sm'
                     : 'text-zinc-400 hover:text-zinc-200'
@@ -850,7 +876,7 @@ export default function Layout() {
             <button
               type="button"
               onClick={() => setShowSearchModal(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300 active:scale-95"
+              className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-emerald-300 active:scale-95"
               title="Busca Global em todos os meses (Ctrl+K)"
               aria-label="Busca Global"
             >
@@ -861,7 +887,7 @@ export default function Layout() {
             <button
               type="button"
               onClick={togglePrivacy}
-              className={`flex h-9 w-9 items-center justify-center rounded-xl border transition active:scale-95 ${
+              className={`flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border transition active:scale-95 ${
                 isPrivate
                   ? 'border-amber-500/40 bg-amber-500/20 text-amber-300 shadow-sm shadow-amber-500/15'
                   : 'border-white/[0.08] bg-zinc-900/60 text-zinc-400 hover:text-white hover:bg-zinc-800'
@@ -874,6 +900,18 @@ export default function Layout() {
               aria-label="Modo Privacidade"
             >
               {isPrivate ? <IconEyeOff className="h-4 w-4" /> : <IconEye className="h-4 w-4" />}
+            </button>
+
+            {/* Botão Automação (Apple Pay / MacroDroid) visível também no mobile */}
+            <button
+              type="button"
+              onClick={() => setShowAutomationModal(true)}
+              className="flex h-8 w-8 sm:h-9 sm:w-auto sm:px-2.5 items-center justify-center gap-1.5 rounded-xl border border-purple-500/35 bg-purple-500/15 text-xs font-bold text-purple-300 transition hover:bg-purple-500/25 active:scale-95 shadow-sm shadow-purple-500/10"
+              title="Automação (Apple Pay / MacroDroid)"
+              aria-label="Automação"
+            >
+              <span>⚡</span>
+              <span className="hidden sm:inline">Automação</span>
             </button>
 
             {/* Botão Bloquear Tela (PIN 1201 / Biometria) */}
@@ -891,22 +929,11 @@ export default function Layout() {
             <button
               type="button"
               onClick={() => setShowSettingsModal(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-white active:scale-95"
+              className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-zinc-900/60 text-zinc-400 transition hover:bg-zinc-800 hover:text-white active:scale-95"
               title="Configurações, Temas, PIN e Ferramentas"
               aria-label="Configurações e Ferramentas"
             >
               <span className="text-xs">⚙️</span>
-            </button>
-
-            {/* Desktop Only: Botão Automação Nubank */}
-            <button
-              type="button"
-              onClick={() => setShowAutomationModal(true)}
-              className="hidden lg:flex items-center gap-1.5 rounded-xl border border-purple-500/30 bg-purple-500/10 px-2.5 py-1.5 text-xs font-bold text-purple-300 transition hover:bg-purple-500/20 active:scale-95 shadow-sm shadow-purple-500/10"
-              title="Automação Nubank (MacroDroid)"
-            >
-              <span>⚡</span>
-              <span>Automação</span>
             </button>
 
             {/* Desktop Only: Perfil */}
@@ -920,7 +947,7 @@ export default function Layout() {
             {/* Botão Sair */}
             <button
               onClick={handleLogout}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-transparent text-zinc-400 transition hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400 active:scale-95"
+              className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-xl border border-transparent text-zinc-400 transition hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-400 active:scale-95"
               title="Sair da conta"
               aria-label="Sair da conta"
             >
@@ -1032,8 +1059,8 @@ export default function Layout() {
                 >
                   <span className="text-lg">⚡</span>
                   <div className="min-w-0">
-                    <div className="text-white truncate">Automação Nubank</div>
-                    <div className="text-[10px] font-normal text-purple-300/80 truncate">MacroDroid & Logs</div>
+                    <div className="text-white truncate">Automação</div>
+                    <div className="text-[10px] font-normal text-purple-300/80 truncate">Apple Pay & MacroDroid</div>
                   </div>
                 </button>
 
