@@ -324,9 +324,10 @@ async function resolveWebhookCardAndAccount(
       const card = await resolveUserCreditCard(db, uid, rawCardId, 'nubank');
       return { card, accountId: card.account_id };
     }
-    if (cardNameHint) {
+    const creditLookupHint = cardNameHint || accountHint;
+    if (creditLookupHint) {
       const cards = await ensureUserCreditCards(db, uid);
-      const matched = matchCreditCardByName(cards, cardNameHint);
+      const matched = matchCreditCardByName(cards, creditLookupHint);
       if (matched) return { card: matched, accountId: matched.account_id };
     }
     const fallbackCard = await resolveUserCreditCard(db, uid, undefined, 'nubank');
@@ -436,7 +437,7 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
   if (!token) token = c.req.query('token') || undefined;
 
   const rawText = await c.req.text().catch(() => '');
-  const rawData: Record<string, any> = parseWebhookPayload(rawText, c.req.header('Content-Type') || '', {
+  const rawData: Record<string, unknown> = parseWebhookPayload(rawText, c.req.header('Content-Type') || '', {
     title: c.req.query('title'),
     notification_title: c.req.query('notification_title'),
     header: c.req.query('header'),
@@ -447,6 +448,8 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
     merchant: c.req.query('merchant'),
     amount: c.req.query('amount'),
     card: c.req.query('card'),
+    account: c.req.query('account'),
+    account_id: c.req.query('account_id'),
     payment_method: c.req.query('payment_method'),
     date: c.req.query('date'),
     credit_card_id: c.req.query('credit_card_id'),
@@ -609,11 +612,19 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
           reverted_expense_id: matchingExpense.id,
         });
       } else {
+        const { accountId: refundAccountId } = await resolveWebhookCardAndAccount(
+          c.env.DB,
+          user.id,
+          'pix',
+          undefined,
+          cardNameHint,
+          accountHint,
+        );
         const { id: inflowId } = (await c.env.DB.prepare(
           `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
-           VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
+           VALUES (?, ?, ?, ?, ?) RETURNING id`,
         )
-          .bind(user.id, parsed.amount_cents, `Estorno/Reembolso: ${parsed.title}`, spentOn)
+          .bind(user.id, refundAccountId, parsed.amount_cents, `Estorno/Reembolso: ${parsed.title}`, spentOn)
           .first<{ id: number }>())!;
 
         const summary = `Estorno creditado como entrada: R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`;

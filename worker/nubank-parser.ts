@@ -249,7 +249,7 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
       type: 'inflow',
       amount_cents,
       title: `Pix de ${sender}`.slice(0, 120),
-      description: `Recebimento automático via Nubank (${sender})`.slice(0, 200),
+      description: `Recebimento automático via Pix (${sender})`.slice(0, 200),
       payment_method: 'pix',
       installments: 1,
       raw_text: fullText,

@@ -271,18 +271,20 @@ export function matchCreditCardByName<T extends { id: number; name: string; acco
   cards: T[],
   cardName: string,
 ): T | undefined {
-  const needle = stripAccents(cardName);
+  const needle = stripAccents(cardName).replace(/[-_]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!needle || cards.length === 0) return undefined;
 
   // 1. Match exato por nome ou account_id
   const exact = cards.find(
-    (card) => stripAccents(card.name) === needle || stripAccents(card.account_id) === needle,
+    (card) =>
+      stripAccents(card.name).replace(/[-_]/g, ' ') === needle ||
+      stripAccents(card.account_id).replace(/[-_]/g, ' ') === needle,
   );
   if (exact) return exact;
 
   // 2. Substring bidirecional (ex: "bradesco visa infinite" contém "bradesco")
   const byContains = cards.find((card) => {
-    const cName = stripAccents(card.name);
+    const cName = stripAccents(card.name).replace(/[-_]/g, ' ');
     const cAcc = stripAccents(card.account_id).replace(/[-_]/g, ' ');
     return (
       (cName.length >= 2 && (needle.includes(cName) || cName.includes(needle))) ||
@@ -311,16 +313,18 @@ export function matchAccountSlugByName(
   accounts: { slug: string; name: string }[],
   hint: string,
 ): string | undefined {
-  const needle = stripAccents(hint);
+  const needle = stripAccents(hint).replace(/[-_]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!needle || accounts.length === 0) return undefined;
 
   const exact = accounts.find(
-    (a) => stripAccents(a.slug) === needle || stripAccents(a.name) === needle,
+    (a) =>
+      stripAccents(a.slug).replace(/[-_]/g, ' ') === needle ||
+      stripAccents(a.name).replace(/[-_]/g, ' ') === needle,
   );
   if (exact) return exact.slug;
 
   const byContains = accounts.find((a) => {
-    const aName = stripAccents(a.name);
+    const aName = stripAccents(a.name).replace(/[-_]/g, ' ');
     const aSlug = stripAccents(a.slug).replace(/[-_]/g, ' ');
     return (
       (aName.length >= 2 && (needle.includes(aName) || aName.includes(needle))) ||

@@ -96,8 +96,17 @@ describe('matchCreditCardByName & matchAccountSlugByName', () => {
     expect(matchCreditCardByName(cards, 'Outro Banco')).toBeUndefined();
   });
 
-  it('vincula corretamente a conta para compras no débito', () => {
+  it('vincula corretamente a conta para compras no débito e Pix com hífen/underscore', () => {
     expect(matchAccountSlugByName(accounts, 'Bradesco Débito')).toBe('bradesco');
     expect(matchAccountSlugByName(accounts, 'Mercado Pago')).toBe('mercado-pago');
+
+    const underscoreAccounts = [
+      { slug: 'nubank', name: 'NUBANK' },
+      { slug: 'bradesco', name: 'BRADESCO' },
+      { slug: 'mercado_pago', name: 'MERCADO PAGO' },
+    ];
+    expect(matchAccountSlugByName(underscoreAccounts, 'mercado-pago')).toBe('mercado_pago');
+    expect(matchAccountSlugByName(underscoreAccounts, 'Mercado Pago')).toBe('mercado_pago');
+    expect(matchCreditCardByName(cards, 'mercado_pago')?.id).toBe(3);
   });
 });
