@@ -498,8 +498,22 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
     ? structuredApplePay.logBody
     : String(rawData.text || rawData.notification_text || rawData.message || rawData.content || '').trim();
   const spentOn = structuredApplePay?.spentOn || today;
-  const cardNameHint = structuredApplePay?.cardName || String(rawData.card || rawData.card_name || rawData.cartao || '').trim();
-  const accountHint = structuredApplePay?.accountHint || String(rawData.account_id || rawData.account || cardNameHint || '').trim();
+  const cardNameHint =
+    structuredApplePay?.cardName ||
+    String(rawData.card || rawData.card_name || rawData.cartao || rawData.bank || rawData.app || '').trim();
+  const explicitAccountHint =
+    structuredApplePay?.accountHint ||
+    String(rawData.account_id || rawData.account || rawData.bank || rawData.app || cardNameHint || '').trim();
+  const textLowerForBank = `${title} ${text}`.toLowerCase();
+  const accountHint =
+    explicitAccountHint ||
+    (textLowerForBank.includes('bradesco')
+      ? 'bradesco'
+      : textLowerForBank.includes('mercado pago')
+      ? 'mercado-pago'
+      : textLowerForBank.includes('nubank')
+      ? 'nubank'
+      : '');
 
   const dedupHash = await sha256(`${user.id}:${title}:${text}:${spentOn}`);
   const recentDupLog = await c.env.DB.prepare(
@@ -830,12 +844,20 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
         });
       }
 
-      const inflowMonth = today.slice(0, 7);
+      const inflowMonth = spentOn.slice(0, 7);
+      const { accountId: inflowAccountId } = await resolveWebhookCardAndAccount(
+        c.env.DB,
+        user.id,
+        'pix',
+        undefined,
+        cardNameHint,
+        accountHint,
+      );
 
       const existingBalance = await c.env.DB.prepare(
-        `SELECT id, initial_cents FROM account_balances WHERE user_id = ? AND account_id = 'nubank' AND month = ?`,
+        `SELECT id, initial_cents FROM account_balances WHERE user_id = ? AND account_id = ? AND month = ?`,
       )
-        .bind(user.id, inflowMonth)
+        .bind(user.id, inflowAccountId, inflowMonth)
         .first<{ id: number; initial_cents: number }>();
 
       let balanceStmt: D1PreparedStatement;
@@ -844,14 +866,20 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
           `UPDATE account_balances SET initial_cents = initial_cents + ? WHERE id = ? AND user_id = ?`,
         ).bind(parsed.amount_cents, existingBalance.id, user.id);
       } else {
-        balanceStmt = await buildNewMonthBalanceInsert(c.env.DB, user.id, 'nubank', inflowMonth, parsed.amount_cents);
+        balanceStmt = await buildNewMonthBalanceInsert(
+          c.env.DB,
+          user.id,
+          inflowAccountId,
+          inflowMonth,
+          parsed.amount_cents,
+        );
       }
 
       const [insertRes] = await c.env.DB.batch([
         c.env.DB.prepare(
           `INSERT INTO inflows (user_id, account_id, amount_cents, description, received_on)
-           VALUES (?, 'nubank', ?, ?, ?) RETURNING id`,
-        ).bind(user.id, parsed.amount_cents, parsed.description, today),
+           VALUES (?, ?, ?, ?, ?) RETURNING id`,
+        ).bind(user.id, inflowAccountId, parsed.amount_cents, parsed.description, spentOn),
         balanceStmt,
       ]);
 
@@ -865,7 +893,13 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
         .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, inflowSummary)
         .run();
 
-      await logSecurityEvent(c.env.DB, c, 'WEBHOOK_NUBANK_INFLOW', `Entrada automática: R$ ${(parsed.amount_cents / 100).toFixed(2)}`, user.id);
+      await logSecurityEvent(
+        c.env.DB,
+        c,
+        'WEBHOOK_NUBANK_INFLOW',
+        `Entrada automática (${inflowAccountId}): R$ ${(parsed.amount_cents / 100).toFixed(2)}`,
+        user.id,
+      );
 
       return c.json(
         {
@@ -876,8 +910,9 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
             id,
             amount_cents: parsed.amount_cents,
             amount_formatted: `R$ ${(parsed.amount_cents / 100).toFixed(2).replace('.', ',')}`,
+            account_id: inflowAccountId,
             description: parsed.description,
-            received_on: today,
+            received_on: spentOn,
           },
         },
         201,

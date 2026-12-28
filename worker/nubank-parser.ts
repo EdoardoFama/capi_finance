@@ -229,7 +229,9 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
     lower.includes('credito em conta') ||
     lower.includes('enviou um pix pra você') ||
     lower.includes('enviou um pix pra voce') ||
-    lower.includes('fez um pix') ||
+    (lower.includes('fez um pix') &&
+      !lower.includes('você fez um pix') &&
+      !lower.includes('voce fez um pix')) ||
     lower.includes('mandou um pix');
 
   if (isInflow && amount_cents > 0) {
@@ -254,7 +256,7 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
     };
   }
 
-  // 3. Pix enviado
+  // 3. Pix enviado (Nubank, Bradesco, Mercado Pago e outros bancos)
   const isPixSent =
     lower.includes('você transferiu') ||
     lower.includes('voce transferiu') ||
@@ -263,12 +265,22 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
     lower.includes('pix enviado') ||
     lower.includes('você enviou um pix') ||
     lower.includes('voce enviou um pix') ||
+    lower.includes('você fez um pix') ||
+    lower.includes('voce fez um pix') ||
+    lower.includes('pagamento pix') ||
+    lower.includes('pagou um pix') ||
+    lower.includes('pagou com pix') ||
+    lower.includes('pix realizado') ||
+    lower.includes('pix concluído') ||
+    lower.includes('pix concluido') ||
     lower.includes('transferência realizada') ||
-    lower.includes('transferencia realizada');
+    lower.includes('transferencia realizada') ||
+    ((lower.includes('você enviou') || lower.includes('voce enviou')) &&
+      (lower.includes('pix') || lower.includes('transfer')));
 
   if (isPixSent && amount_cents > 0) {
     let recipient = 'Destinatário Pix';
-    const recipMatch = fullText.match(/para\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_]+?)(?:\s*(?:via|\.|$))/i);
+    const recipMatch = fullText.match(/para\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_]+?)(?:\s*(?:via|no\s+valor|pelo|pela|\.|$))/i);
     if (recipMatch && recipMatch[1].trim()) {
       recipient = recipMatch[1].trim().replace(/\.+$/, '');
     }
@@ -276,7 +288,7 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
       type: 'expense',
       amount_cents,
       title: recipient.slice(0, 120),
-      description: `Pix enviado pelo Nubank para ${recipient}`.slice(0, 200),
+      description: `Pix enviado para ${recipient}`.slice(0, 200),
       payment_method: 'pix',
       installments: 1,
       category_hint: resolveCategoryHint(recipient),

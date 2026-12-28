@@ -101,6 +101,25 @@ describe('parseNubankNotification', () => {
     expect(res.title).toContain('Maria Silva');
   });
 
+  it('identifica Pix enviado e recebido de Bradesco e Mercado Pago', () => {
+    const bradescoSent = parseNubankNotification(
+      'Bradesco',
+      'Você fez um Pix de R$ 75,00 para Padaria Central.',
+    );
+    expect(bradescoSent.type).toBe('expense');
+    expect(bradescoSent.amount_cents).toBe(7500);
+    expect(bradescoSent.payment_method).toBe('pix');
+    expect(bradescoSent.title).toBe('Padaria Central');
+
+    const mpReceived = parseNubankNotification(
+      'Mercado Pago',
+      'Você recebeu um Pix de R$ 180,00 de João Pereira.',
+    );
+    expect(mpReceived.type).toBe('inflow');
+    expect(mpReceived.amount_cents).toBe(18000);
+    expect(mpReceived.payment_method).toBe('pix');
+  });
+
   it('identifica estorno/reembolso automático', () => {
     const res = parseNubankNotification(
       'Estorno recebido',
