@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AppEnv, Env } from '../types';
-import { sendWebPush, type VapidConfig } from '../webpush';
+import { sendWebPush, type PushPayload, type VapidConfig } from '../webpush';
 import { getNowBrasiliaDateTime } from '../domain/finance';
 import { bad, body, str } from '../lib/http';
 
@@ -126,6 +126,39 @@ pushRoutes.post('/push/test', async (c) => {
 
   return c.json({ ok: sent > 0, sent, failed, removed, last_error: lastError || undefined });
 });
+
+export async function sendUserWebPush(
+  env: Env,
+  userId: number,
+  payload: PushPayload,
+): Promise<void> {
+  try {
+    const vapid = getVapidConfig(env);
+    if (!vapid) return;
+
+    const { results: subs } = await env.DB.prepare(
+      'SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?',
+    )
+      .bind(userId)
+      .all<{ id: number; endpoint: string; p256dh: string; auth: string }>();
+
+    if (subs.length === 0) return;
+
+    await Promise.all(
+      subs.map(async (sub) => {
+        const res = await sendWebPush(sub, payload, vapid);
+        if (res.gone) {
+          await env.DB.prepare('DELETE FROM push_subscriptions WHERE id = ?')
+            .bind(sub.id)
+            .run()
+            .catch(() => {});
+        }
+      }),
+    );
+  } catch (err) {
+    console.error('[Webhook Push Error]', err);
+  }
+}
 
 export async function processScheduledReminderPushes(env: Env) {
   const vapid = getVapidConfig(env);

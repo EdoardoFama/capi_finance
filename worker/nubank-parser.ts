@@ -113,8 +113,60 @@ export function isDeniedOrCanceled(text: string): boolean {
   );
 }
 
-export function parseNubankNotification(titleInput = '', textInput = ''): ParsedNubankEvent {
-  const fullText = `${titleInput} ${textInput}`.trim();
+function stripAccentsLower(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isOutgoingToOwner(fullText: string, ownerNameHint?: string): boolean {
+  const normText = stripAccentsLower(fullText);
+  const isOutgoing =
+    normText.includes('transferiu') ||
+    normText.includes('pix enviado') ||
+    normText.includes('enviou um pix') ||
+    normText.includes('fez um pix') ||
+    normText.includes('transferencia enviada') ||
+    normText.includes('transferencia realizada');
+
+  if (!isOutgoing) return false;
+  if (normText.includes('edoardo')) return true;
+
+  if (!ownerNameHint) return false;
+  const normOwner = stripAccentsLower(ownerNameHint);
+  if (normOwner.length < 5) return false;
+
+  // Verifica se o destinatário após "para"/"pra" corresponde ao próprio titular
+  const recipMatch = normText.match(/\b(?:para|pra)\s+([a-z0-9\s.\-_]+?)(?:\s*(?:via|no valor|pelo|pela|da instituicao|,|\.|$))/i);
+  const targetText = recipMatch?.[1]?.trim() || '';
+
+  if (targetText && (targetText === normOwner || targetText.includes(normOwner) || normOwner.includes(targetText))) {
+    // Garante pelo menos 2 sobrenomes/nomes significativos em comum para evitar falso positivo com parentes
+    const stopWords = new Set(['de', 'da', 'do', 'das', 'dos', 'e']);
+    const ownerTokens = normOwner.split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !stopWords.has(t));
+    const targetTokens = new Set(targetText.split(/[^a-z0-9]+/).filter((t) => t.length >= 3 && !stopWords.has(t)));
+    if (ownerTokens.length >= 2) {
+      const matchedCount = ownerTokens.filter((t) => targetTokens.has(t)).length;
+      if (matchedCount >= Math.min(ownerTokens.length, 3) || matchedCount === ownerTokens.length) {
+        return true;
+      }
+    } else if (ownerTokens.length === 1 && targetText === normOwner) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function parseNubankNotification(
+  titleInput = '',
+  textInput = '',
+  ownerNameHint = '',
+): ParsedNubankEvent {
+  const fullText = `${titleInput} ${textInput}`.replace(/\u00a0/g, ' ').trim();
   const lower = fullText.toLowerCase();
 
   // 1. Extração do Valor em R$
@@ -170,7 +222,7 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
     lower.includes('entre suas contas') ||
     lower.includes('conta própria') ||
     lower.includes('conta propria') ||
-    (lower.includes('edoardo') && (lower.includes('transferiu') || lower.includes('pix enviado')));
+    isOutgoingToOwner(fullText, ownerNameHint);
 
   if (isSelfTransfer) {
     return {
@@ -200,9 +252,14 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
   if (isRefund && amount_cents > 0) {
     let estab = 'Estorno';
     const estabMatch =
-      fullText.match(/(?:em|no|na|de)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_]+?)(?:\s*(?:foi|no\s+valor|\.|$))/i);
-    if (estabMatch && estabMatch[1].trim()) {
-      estab = cleanEstablishmentName(estabMatch[1].trim());
+      fullText.match(/\b(?:compra|pagamento)\s+(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s*(?:foi|no\s+valor|,|\.|$))/i) ||
+      fullText.match(/\b(?:no\s+valor\s+de\s+R\$\s*[\d\.,]+\s+de)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s*(?:,\s*da\s+institui[cç][aã]o|foi|,|\.|$))/i) ||
+      fullText.match(/\b(?:em|no|na|de)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s*(?:,\s*da\s+institui[cç][aã]o|foi|no\s+valor|,|\.|$))/i);
+    if (estabMatch && estabMatch[1].trim() && !/^R\$\s*[\d\.,]+$/i.test(estabMatch[1].trim())) {
+      const candidate = cleanEstablishmentName(estabMatch[1].trim()).replace(/^a\s+compra\s+(?:em|no|na)\s+/i, '');
+      if (candidate && !/^valor$/i.test(candidate)) {
+        estab = candidate;
+      }
     }
     return {
       type: 'refund',
@@ -235,21 +292,32 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
     lower.includes('mandou um pix');
 
   if (isInflow && amount_cents > 0) {
-    let sender = 'Transferência Recebida';
+    let sender = '';
     const senderMatch =
-      fullText.match(/(?:de|por)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_]+?)(?:\s*(?:via|no\s+valor|\.|$))/i) ||
-      fullText.match(/([A-Za-zÀ-ÖØ-öø-ÿ\s]+?)\s+(?:te enviou|fez um pix|enviou|mandou)/i);
+      fullText.match(/\b(?:transfer[êe]ncia|pix)\s+(?:de\s+R\$\s*[\d\.,]+\s+)?(?:de|por)\s+([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_]+?)(?:\s*(?:via|no\s+valor|da\s+institui[cç][aã]o|,|\.|$))/i) ||
+      fullText.match(/\b(?:de|por)\s+(?!R\$\b|\d)([A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_]+?)(?:\s*(?:via|no\s+valor|da\s+institui[cç][aã]o|,|\.|$))/i) ||
+      fullText.match(/([A-Za-zÀ-ÖØ-öø-ÿ\s]+?)\s+(?:te enviou|fez um pix|enviou um pix|mandou um pix)/i);
     if (senderMatch && senderMatch[1].trim()) {
-      sender = senderMatch[1].trim().replace(/\.+$/, '');
-      if (sender.toLowerCase().startsWith('nubank ')) {
-        sender = sender.slice(7).trim();
+      const cleanedSender = senderMatch[1].trim().replace(/\.+$/, '');
+      const withoutPrefix = cleanedSender.toLowerCase().startsWith('nubank ')
+        ? cleanedSender.slice(7).trim()
+        : cleanedSender;
+      if (
+        withoutPrefix &&
+        !/^(?:r\$|sua\s+transfer[êe]ncia|transfer[êe]ncia|um\s+pix|pix)$/i.test(withoutPrefix)
+      ) {
+        sender = withoutPrefix;
       }
     }
+    const inflowTitle = sender ? `Pix de ${sender}` : 'Pix Recebido';
+    const inflowDesc = sender
+      ? `Recebimento automático via Pix (${sender})`
+      : 'Recebimento automático via Pix';
     return {
       type: 'inflow',
       amount_cents,
-      title: `Pix de ${sender}`.slice(0, 120),
-      description: `Recebimento automático via Pix (${sender})`.slice(0, 200),
+      title: inflowTitle.slice(0, 120),
+      description: inflowDesc.slice(0, 200),
       payment_method: 'pix',
       installments: 1,
       raw_text: fullText,
@@ -280,7 +348,9 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
 
   if (isPixSent && amount_cents > 0) {
     let recipient = 'Destinatário Pix';
-    const recipMatch = fullText.match(/para\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_]+?)(?:\s*(?:via|no\s+valor|pelo|pela|\.|$))/i);
+    const recipMatch = fullText.match(
+      /\b(?:para|pra)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\-_'&]+?)(?:\s*(?:via|no\s+valor|pelo|pela|da\s+institui[cç][aã]o|,|\.|$))/i,
+    );
     if (recipMatch && recipMatch[1].trim()) {
       recipient = recipMatch[1].trim().replace(/\.+$/, '');
     }
@@ -296,9 +366,18 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
     };
   }
 
-  // 4. Compra aprovada no cartão (Crédito ou Débito)
+  // 4. Compra / Pagamento aprovado no cartão ou NuPay (Crédito ou Débito)
+  const isNuPayApproved =
+    lower.includes('nupay') && (lower.includes('aprovado') || lower.includes('aprovada'));
+  const isGenericPaymentApproved =
+    lower.includes('pagamento') &&
+    (lower.includes('aprovado') || lower.includes('aprovada')) &&
+    !lower.includes('fatura') &&
+    !lower.includes('boleto');
   const isCardPurchase =
-    (lower.includes('compra') && (lower.includes('aprovada') || lower.includes('crédito') || lower.includes('credito') || lower.includes('débito') || lower.includes('debito') || lower.includes('no valor') || lower.includes('no cartão') || lower.includes('no cartao'))) ||
+    isNuPayApproved ||
+    isGenericPaymentApproved ||
+    (lower.includes('compra') && (lower.includes('aprovada') || lower.includes('aprovado') || lower.includes('crédito') || lower.includes('credito') || lower.includes('débito') || lower.includes('debito') || lower.includes('no valor') || lower.includes('no cartão') || lower.includes('no cartao'))) ||
     lower.includes('compra aprovada') ||
     lower.includes('compra no crédito aprovada') ||
     lower.includes('compra no débito aprovada') ||
@@ -311,19 +390,20 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
 
     // Extrair parcelamento (ex: "em 3x", "em 10x")
     let installments = 1;
-    const instMatch = fullText.match(/em\s*(\d{1,2})x/i);
+    const instMatch = fullText.match(/\bem\s*(\d{1,2})x\b/i);
     if (instMatch && instMatch[1]) {
       const parsedInst = parseInt(instMatch[1], 10);
       if (parsedInst > 1 && parsedInst <= 48) installments = parsedInst;
     }
 
     // Extrair estabelecimento
-    let establishment = 'Compra Nubank';
+    let establishment = isNuPayApproved ? 'Compra NuPay' : 'Compra Cartão';
     const estabMatch =
-      fullText.match(/aprovada\s+(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_]+?)(?:\s*(?:no\s+valor|com\s+o|para\s+o|no\s+cart[aã]o|\.|$))/i) ||
-      fullText.match(/compra\s+de\s+r\$\s*[\d\.,]+\s+(?:aprovada\s+)?(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_]+?)(?:\s*(?:no\s+valor|para\s+o|com\s+o|no\s+cart[aã]o|\.|$))/i) ||
-      fullText.match(/(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_]+?)(?:\s+(?:com|para)\s+o\s+cartão|\.|$)/i) ||
-      fullText.match(/estabelecimento\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_]+)/i);
+      fullText.match(/\baprovad[oa]\s+(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s*(?:no\s+valor|com\s+o|para\s+o|no\s+cart[aã]o|,|\.|$))/i) ||
+      fullText.match(/\b(?:compra|pagamento)\s+de\s+r\$\s*[\d\.,]+\s+(?:aprovad[oa]\s+)?(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s*(?:no\s+valor|para\s+o|com\s+o|no\s+cart[aã]o|,|\.|$))/i) ||
+      fullText.match(/\bvoc[êe]\s+pagou\s+r\$\s*[\d\.,]+\s+(?:em|no|na|para|pra)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s*(?:com\s+o|no\s+cart[aã]o|,|\.|$))/i) ||
+      fullText.match(/\b(?:em|no|na)\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+?)(?:\s+(?:com|para)\s+o\s+cart[aã]o|\.|$)/i) ||
+      fullText.match(/\bestabelecimento\s+([A-Za-zÀ-ÖØ-öø-ÿ0-9\s\.\*\-_'&]+)/i);
 
     if (estabMatch && estabMatch[1].trim()) {
       establishment = cleanEstablishmentName(estabMatch[1].trim());
@@ -331,11 +411,12 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
       establishment = cleanEstablishmentName(establishment);
     }
 
+    const sourceLabel = isNuPayApproved ? 'NuPay' : 'Cartão';
     return {
       type: 'expense',
       amount_cents,
       title: establishment.slice(0, 120),
-      description: `Compra aprovada no Nubank (${payment_method}${installments > 1 ? ` em ${installments}x` : ''})`.slice(0, 200),
+      description: `Compra aprovada via ${sourceLabel} (${payment_method}${installments > 1 ? ` em ${installments}x` : ''})`.slice(0, 200),
       payment_method,
       installments,
       category_hint: resolveCategoryHint(establishment),
@@ -373,18 +454,24 @@ export function parseNubankNotification(titleInput = '', textInput = ''): Parsed
 export function resolveCategoryHint(text: string): string {
   const s = text.toLowerCase();
   if (/lidia/i.test(s)) return 'LIDIA-F';
+  if (/cabelo|barbearia|barbeiro|salao|sal[aã]o/i.test(s)) return 'CABELO-F';
   if (/posto|gasolina|combust[ií]vel|ipiranga|shell|petrobras/i.test(s)) return 'GASOLINA';
-  if (/uber|99app|99\s*app|99taxis|estacionamento|parking|oficina|mecanic|auto\s*pe[cç]as/i.test(s)) return 'CARRO';
+  if (/uber|99app|99\s*app|99taxis|99\s*pop|estacionamento|parking|oficina|mecanic|auto\s*pe[cç]as/i.test(s)) return 'CARRO';
   if (/mercado|supermercado|atacadao|atacad[aã]o|assai|assa[ií]|carrefour|pao\s*de\s*a[cç]ucar|hortifruti|feira|sacolao|sacol[aã]o/i.test(s)) return 'FEIRA';
-  if (/mcdonald|burger|\bbk\b|pizza|ifood|habib|subway|restaurante|\bbar\b|padaria|lanche|cafeteria|choperia|sorvete|a[cç]ai/i.test(s)) return 'LANCHE/ETC';
+  if (
+    /mcdonald|burger|burguer|\bbk\b|\bbob'?s\b|pizza|ifood|habib|subway|restaurante|\bbar\b|^bar(?!bearia|beiro|raca\b)|boteco|cervejaria|choperia|padaria|lanche|cafeteria|sorvete|a[cç]a[ií]|pastel|sushi|giraffas|outback|kfc|popeyes|starbucks|cacau\s*show/i.test(
+      s,
+    )
+  ) {
+    return 'LANCHE/ETC';
+  }
   if (/farm[aá]cia|drogaria|drogasil|pague\s*menos|panvel|raia|droga\s*raia/i.test(s)) return 'FARMÁCIA';
   if (/condom[ií]nio/i.test(s)) return 'CONDOMÍNIO-F';
   if (/energia|enel|cpfl|cemig|copel|elektro/i.test(s)) return 'ENERGIA-F';
-  if (/claro|vivo|tim|oi|recarreg/i.test(s)) return 'DADOS MÓVEIS-F';
+  if (/claro|vivo|tim|\boi\b|recarreg/i.test(s)) return 'DADOS MÓVEIS-F';
   if (/internet|fibra|provedor/i.test(s)) return 'INTERNET-F';
-  if (/netflix|spotify|amazon\s*prime|youtube|disney|hbo|apple\.com|google\s*storage/i.test(s)) return 'ASSINATURAS';
-  if (/cabelo|barbearia|barbeiro|salao|sal[aã]o/i.test(s)) return 'CABELO-F';
-  if (/renner|zara|c&a|riachuelo|roupa|vestuario|calcado|cal[cç]ado|centauro/i.test(s)) return 'ROUPAS';
+  if (/netflix|spotify|amazon\s*prime|youtube|disney|hbo|max\.com|apple\.com|google\s*storage/i.test(s)) return 'ASSINATURAS';
+  if (/renner|zara|c&a|riachuelo|roupa|vestuario|vestu[aá]rio|calcado|cal[cç]ado|centauro|acess[oó]rio/i.test(s)) return 'ROUPAS';
   if (/rdb|nuinvest|tesouro|investimento|caixinha/i.test(s)) return 'INVESTIMENTO';
   if (/steam|playstation|xbox|nintendo|epic\s*games|blizzard/i.test(s)) return 'JOGOS';
   return 'OUTROS';

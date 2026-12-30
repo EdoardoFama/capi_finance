@@ -4,6 +4,8 @@ import { randomToken, sha256 } from '../auth';
 import { checkRateLimit, getClientIp, logSecurityEvent } from '../security';
 import { cleanEstablishmentName, parseNubankNotification } from '../nubank-parser';
 import { computeInstallmentEntry, getTodayBrasilia } from '../domain/finance';
+import { sendUserWebPush } from './push';
+import type { PushPayload } from '../webpush';
 import {
   deriveAutoRulePattern,
   matchWebhookRule,
@@ -40,6 +42,98 @@ type StoredWebhookRule = {
   is_auto: number;
 };
 
+function normalizeCategoryKey(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const CATEGORY_HINT_SYNONYMS: Record<string, string[]> = {
+  'carro': ['carro', 'veiculo', 'transporte', 'mobilidade', 'uber'],
+  'lanche/etc': ['lanche/etc', 'lanche', 'lanches', 'alimentacao', 'restaurante', 'delivery', 'comida', 'ifood'],
+  'feira': ['feira', 'mercado', 'supermercado', 'hortifruti'],
+  'gasolina': ['gasolina', 'combustivel', 'posto'],
+  'farmacia': ['farmacia', 'drogaria', 'saude', 'remedios'],
+  'roupas': ['roupas', 'roupa', 'vestuario', 'moda', 'acessorios'],
+  'assinaturas': ['assinaturas', 'assinatura', 'streaming', 'servicos'],
+  'cabelo-f': ['cabelo-f', 'cabelo', 'barbearia', 'salao', 'beleza'],
+  'energia-f': ['energia-f', 'energia', 'luz', 'eletricidade'],
+  'internet-f': ['internet-f', 'internet', 'fibra'],
+  'dados moveis-f': ['dados moveis-f', 'dados moveis', 'celular', 'telefone', 'credito'],
+  'condominio-f': ['condominio-f', 'condominio', 'aluguel', 'moradia'],
+  'investimento': ['investimento', 'investimentos', 'reserva'],
+  'jogos': ['jogos', 'games', 'lazer'],
+  'outros': ['outros', 'outro', 'geral', 'diversos', 'variados'],
+};
+
+const GENERIC_FALLBACK_NAMES = ['outros', 'outro', 'geral', 'diversos', 'variados'];
+
+export function findBestUserCategory(
+  categories: { id: number; name: string }[],
+  categoryHint?: string,
+  rawMerchant = '',
+): { id: number; name: string } | undefined {
+  if (categories.length === 0) return undefined;
+
+  const normalizedCats = categories.map((cat) => ({
+    cat,
+    norm: normalizeCategoryKey(cat.name),
+  }));
+
+  const normMerchant = normalizeCategoryKey(rawMerchant);
+
+  // 1. Prioriza categoria "Uber" do próprio usuário quando a corrida é de app de transporte
+  if (/\b(?:uber|99app|99\s*app|99taxis|99\s*pop)\b/i.test(normMerchant)) {
+    const uberCat = normalizedCats.find((c) => c.norm === 'uber');
+    if (uberCat) return uberCat.cat;
+  }
+
+  // 2. Verifica se o nome de alguma categoria específica do usuário aparece como palavra inteira no estabelecimento
+  if (normMerchant) {
+    const merchantTokens = new Set(normMerchant.split(/[^a-z0-9]+/).filter(Boolean));
+    const directCat = normalizedCats.find(
+      (c) =>
+        c.norm.length >= 4 &&
+        !GENERIC_FALLBACK_NAMES.includes(c.norm) &&
+        c.norm !== 'credito' &&
+        merchantTokens.has(c.norm),
+    );
+    if (directCat) return directCat.cat;
+  }
+
+  // 3. Tenta o categoryHint exato e seus sinônimos (ex.: LANCHE/ETC -> Lanche, ASSINATURAS -> Streaming)
+  const normHint = normalizeCategoryKey(categoryHint || 'OUTROS');
+  if (normHint && normHint !== 'outros' && normHint !== 'outro') {
+    const candidates = [normHint, ...(CATEGORY_HINT_SYNONYMS[normHint] ?? [])];
+    for (const candidate of candidates) {
+      const found = normalizedCats.find((c) => c.norm === candidate);
+      if (found) return found.cat;
+    }
+  }
+
+  // 4. Fallback seguro para "Outros" / "Outro" (evita cair em "Academia" por ordem alfabética!)
+  for (const fallbackName of GENERIC_FALLBACK_NAMES) {
+    const found = normalizedCats.find((c) => c.norm === fallbackName);
+    if (found) return found.cat;
+  }
+  const prefixOutro = normalizedCats.find((c) => c.norm.startsWith('outr'));
+  if (prefixOutro) return prefixOutro.cat;
+
+  return categories[0];
+}
+
+function scheduleWebhookPush(c: Context<AppEnv>, userId: number, payload: PushPayload) {
+  const promise = sendUserWebPush(c.env, userId, payload);
+  try {
+    c.executionCtx.waitUntil(promise);
+  } catch {
+    // Em ambiente de testes sem ExecutionContext, ignora silenciosamente
+  }
+}
+
 async function resolveSmartWebhookFields(
   db: D1Database,
   uid: number,
@@ -56,7 +150,7 @@ async function resolveSmartWebhookFields(
          FROM webhook_rules WHERE user_id = ? ORDER BY length(pattern) DESC, id DESC`,
       )
       .bind(uid),
-    db.prepare('SELECT id, name FROM categories WHERE user_id = ?').bind(uid),
+    db.prepare('SELECT id, name FROM categories WHERE user_id = ? ORDER BY id ASC').bind(uid),
   ]);
 
   const rules = rulesRes.results as StoredWebhookRule[];
@@ -72,11 +166,7 @@ async function resolveSmartWebhookFields(
     const ruleCat = matchedRule.category_id
       ? categories.find((cat) => cat.id === matchedRule.category_id)
       : undefined;
-    const fallbackCat =
-      ruleCat ||
-      categories.find((cat) => cat.name.toUpperCase() === (categoryHint || 'OUTROS').toUpperCase()) ||
-      categories.find((cat) => cat.name.toUpperCase() === 'OUTROS') ||
-      categories[0];
+    const fallbackCat = ruleCat || findBestUserCategory(categories, categoryHint, rawMerchant);
 
     return {
       title: matchedRule.target_title || rawMerchant,
@@ -104,11 +194,7 @@ async function resolveSmartWebhookFields(
     : undefined;
 
   if (!matchedCat) {
-    const targetCategoryHint = (categoryHint || 'OUTROS').toUpperCase();
-    matchedCat =
-      categories.find((cat) => cat.name.toUpperCase() === targetCategoryHint) ||
-      categories.find((cat) => cat.name.toUpperCase() === 'OUTROS') ||
-      categories[0];
+    matchedCat = findBestUserCategory(categories, categoryHint, rawMerchant);
   }
 
   return {
@@ -355,15 +441,18 @@ webhooksRoutes.post('/user/webhook-logs/:id/reprocess', async (c) => {
   const uid = c.get('userId');
   const logId = idParam(c.req.param('id'));
   await Promise.all([ensureWebhookRulesTables(c.env.DB), ensureCreditCardTables(c.env.DB)]);
-  const log = await c.env.DB.prepare(
-    'SELECT id, title, body FROM webhook_logs WHERE id = ? AND user_id = ?',
-  )
-    .bind(logId, uid)
-    .first<{ id: number; title: string; body: string }>();
+  const [log, ownerRow] = await Promise.all([
+    c.env.DB.prepare('SELECT id, title, body FROM webhook_logs WHERE id = ? AND user_id = ?')
+      .bind(logId, uid)
+      .first<{ id: number; title: string; body: string }>(),
+    c.env.DB.prepare('SELECT username FROM users WHERE id = ?')
+      .bind(uid)
+      .first<{ username: string }>(),
+  ]);
 
   if (!log) bad('Log de webhook não encontrado', 404);
 
-  const parsed = parseNubankNotification(log.title, log.body);
+  const parsed = parseNubankNotification(log.title, log.body, ownerRow?.username || '');
   if (parsed.title) parsed.title = cleanEstablishmentName(parsed.title);
 
   if (parsed.type === 'ignore' || parsed.amount_cents <= 0) {
@@ -543,7 +632,9 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
     });
   }
 
-  const parsed = structuredApplePay ? structuredApplePay.parsed : parseNubankNotification(title, text);
+  const parsed = structuredApplePay
+    ? structuredApplePay.parsed
+    : parseNubankNotification(title, text, user.username);
 
   await logSecurityEvent(
     c.env.DB,
@@ -557,8 +648,12 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
     if (typeof rawData.amount_cents === 'number' && rawData.amount_cents > 0) {
       parsed.amount_cents = rawData.amount_cents;
     }
-    if (typeof rawData.title === 'string' && rawData.title.trim() && parsed.title === 'Compra Nubank') {
-      parsed.title = cleanEstablishmentName(rawData.title.trim()) || 'Compra Nubank';
+    if (
+      typeof rawData.title === 'string' &&
+      rawData.title.trim() &&
+      (parsed.title === 'Compra Nubank' || parsed.title === 'Compra Cartão' || parsed.title === 'Compra NuPay')
+    ) {
+      parsed.title = cleanEstablishmentName(rawData.title.trim()) || parsed.title;
     }
     if (parsed.title) {
       parsed.title = cleanEstablishmentName(parsed.title);
@@ -605,9 +700,17 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
           .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, summary, matchingExpense.id)
           .run();
 
+        scheduleWebhookPush(c, user.id, {
+          title: '↩️ Estorno revertido',
+          body: summary,
+          url: '/extrato',
+          tag: `webhook-refund-rev-${matchingExpense.id}`,
+        });
+
         return c.json({
           ok: true,
           action: 'refund_reverted',
+          notification_message: summary,
           message: summary,
           reverted_expense_id: matchingExpense.id,
         });
@@ -635,9 +738,17 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
           .bind(user.id, title.slice(0, 150), text.slice(0, 300), dedupHash, summary)
           .run();
 
+        scheduleWebhookPush(c, user.id, {
+          title: '↩️ Estorno registrado',
+          body: summary,
+          url: '/extrato',
+          tag: `webhook-refund-${inflowId}`,
+        });
+
         return c.json({
           ok: true,
           action: 'refund_credited',
+          notification_message: summary,
           inflow_id: inflowId,
           message: summary,
         });
@@ -729,6 +840,13 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
           user.id,
         );
 
+        scheduleWebhookPush(c, user.id, {
+          title: '💸 Novo gasto registrado',
+          body: notificationMsg,
+          url: parsed.payment_method === 'credit' ? '/cartao' : '/extrato',
+          tag: `webhook-exp-${id}`,
+        });
+
         return c.json(
           {
             ok: true,
@@ -808,6 +926,13 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
           `Despesa parcelada (${parsed.installments}x): ${finalTitle}${cardBadge}`,
           user.id,
         );
+
+        scheduleWebhookPush(c, user.id, {
+          title: '💳 Compra parcelada registrada',
+          body: `${notificationMsg} (${parsed.installments}x)`,
+          url: '/cartao',
+          tag: `webhook-inst-${groupId}`,
+        });
 
         return c.json(
           {
@@ -911,6 +1036,13 @@ async function handleWebhookIntegration(c: Context<AppEnv>, channel: 'nubank' | 
         `Entrada automática (${inflowAccountId}): R$ ${(parsed.amount_cents / 100).toFixed(2)}`,
         user.id,
       );
+
+      scheduleWebhookPush(c, user.id, {
+        title: '💰 Entrada registrada',
+        body: inflowSummary,
+        url: '/extrato',
+        tag: `webhook-inflow-${id}`,
+      });
 
       return c.json(
         {

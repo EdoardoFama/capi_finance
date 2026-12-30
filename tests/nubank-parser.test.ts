@@ -6,6 +6,7 @@ import {
   resolveCategoryHint,
 } from '../worker/nubank-parser';
 import { parseWebhookPayload } from '../worker/domain/webhookPayload';
+import { findBestUserCategory } from '../worker/routes/webhooks';
 
 describe('parseBrlCents', () => {
   it('converte valores em formato brasileiro e decimal para centavos', () => {
@@ -155,9 +156,90 @@ describe('parseNubankNotification', () => {
 
   it('resolve hints de categoria corretamente', () => {
     expect(resolveCategoryHint('iFood Restaurante')).toBe('LANCHE/ETC');
+    expect(resolveCategoryHint('Bobs Center Norte')).toBe('LANCHE/ETC');
+    expect(resolveCategoryHint('BarCentral')).toBe('LANCHE/ETC');
+    expect(resolveCategoryHint('Barbearia Prime')).toBe('CABELO-F');
+    expect(resolveCategoryHint('Nivi Acessorios')).toBe('ROUPAS');
     expect(resolveCategoryHint('Uber Trip')).toBe('CARRO');
     expect(resolveCategoryHint('Steam Games')).toBe('JOGOS');
     expect(resolveCategoryHint('Loja Desconhecida XYZ')).toBe('OUTROS');
+  });
+
+  it('identifica pagamento aprovado via NuPay (ex: Uber no crédito)', () => {
+    const res = parseNubankNotification(
+      'Pagamento com NuPay aprovado',
+      'R$ 50,96 em 1x no crédito sem juros com NuPay APROVADO em Uber.',
+    );
+    expect(res.type).toBe('expense');
+    expect(res.amount_cents).toBe(5096);
+    expect(res.payment_method).toBe('credit');
+    expect(res.installments).toBe(1);
+    expect(res.title).toBe('Uber');
+    expect(res.category_hint).toBe('CARRO');
+  });
+
+  it('identifica destinatário em Pix enviado do Bradesco usando "pra" e filtra mesma titularidade pelo nome do usuário', () => {
+    const thirdParty = parseNubankNotification(
+      'Pix enviado',
+      'Você enviou um Pix de R$ 45,00 pra Pedro Silva Oliveira',
+      'JOAO CARLOS SILVA DE SOUZA',
+    );
+    expect(thirdParty.type).toBe('expense');
+    expect(thirdParty.amount_cents).toBe(4500);
+    expect(thirdParty.payment_method).toBe('pix');
+    expect(thirdParty.title).toBe('Pedro Silva Oliveira');
+
+    const selfPix = parseNubankNotification(
+      'Pix enviado',
+      'Você enviou um Pix de R$ 0,01 pra Joao Carlos Silva de Souza',
+      'JOAO CARLOS SILVA DE SOUZA',
+    );
+    expect(selfPix.type).toBe('ignore');
+  });
+
+  it('limpa corretamente nome do estabelecimento em estornos e Pix recebido sem remetente', () => {
+    const refundUber = parseNubankNotification(
+      'Estorno',
+      'A compra em Uber no valor de R$ 19,34 foi estornada.',
+    );
+    expect(refundUber.type).toBe('refund');
+    expect(refundUber.amount_cents).toBe(1934);
+    expect(refundUber.title).toBe('Uber');
+
+    const anonInflow = parseNubankNotification(
+      'Transferência recebida',
+      'Recebemos sua transferência de R$\u00a00,01.',
+    );
+    expect(anonInflow.type).toBe('inflow');
+    expect(anonInflow.amount_cents).toBe(1);
+    expect(anonInflow.title).toBe('Pix Recebido');
+    expect(anonInflow.description).toBe('Recebimento automático via Pix');
+  });
+});
+
+describe('findBestUserCategory', () => {
+  const uncleCategories = [
+    { id: 107, name: 'Academia' },
+    { id: 92, name: 'Carro' },
+    { id: 102, name: 'Feira' },
+    { id: 109, name: 'Farmácia' },
+    { id: 116, name: 'Lanche' },
+    { id: 110, name: 'Outro' },
+    { id: 108, name: 'Roupas' },
+    { id: 113, name: 'Streaming' },
+    { id: 111, name: 'Uber' },
+  ];
+
+  it('usa "Outro" (singular) como fallback em vez de cair na primeira categoria alfabética ("Academia")', () => {
+    expect(findBestUserCategory(uncleCategories, 'OUTROS', 'Loja Desconhecida')?.name).toBe('Outro');
+    expect(findBestUserCategory(uncleCategories, undefined, 'Destinatário Pix')?.name).toBe('Outro');
+  });
+
+  it('prioriza "Uber", "Lanche" e "Streaming" quando o usuário possui essas categorias', () => {
+    expect(findBestUserCategory(uncleCategories, 'CARRO', 'Uber')?.name).toBe('Uber');
+    expect(findBestUserCategory(uncleCategories, 'CARRO', 'Estacionamento Shopping')?.name).toBe('Carro');
+    expect(findBestUserCategory(uncleCategories, 'LANCHE/ETC', 'Bobs Center Norte')?.name).toBe('Lanche');
+    expect(findBestUserCategory(uncleCategories, 'ASSINATURAS', 'Netflix')?.name).toBe('Streaming');
   });
 });
 
